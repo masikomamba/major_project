@@ -147,16 +147,16 @@ ros2 launch tour_guide_tb4 tour_guide.launch.py follower:=true  # "Please follow
 
 1. Connect to the robot the same way as Project 2 (same `ROS_DOMAIN_ID` as the robot; add
    `namespace:=/<name>` if the lab robot uses a namespace).
-2. Make the real map: `ros2 launch tour_guide_tb4 slam_mapping.launch.py`, drive around slowly
-   with the keyboard, then `ros2 run nav2_map_server map_saver_cli -f ~/maps/repf_b4_real --free 0.196`.
-3. In RViz, use "Publish Point" (`ros2 topic echo /clicked_point`) to measure where the dock is
-   and where each exhibit is, and update `home`, `dock` and the stop poses in `config/stops.yaml`.
+2. The package includes the saved B4 SLAM map and its matching `config/stops_real.yaml`.
+   To map a changed room, run `ros2 launch tour_guide_tb4 slam_mapping.launch.py` and save the new map.
+3. The included exhibit poses were selected on the map. The dock and home poses are estimates.
+   Check them against the physical room in RViz before driving. For different positions, copy
+   the real stops file and update the poses in that map's frame.
 4. Print tags 0 to 5 (tag36h11, 10 cm) and put them on stands at the stops.
-5. Keep the measured stops in a file you can reuse across builds, for example
-   `~/maps/stops_real.yaml`. Start the tour stack with that file and the matching map.
+5. Start with the packaged real map and stops. For your own measured files, pass
+   `map:=` and `stops:=` with their actual paths.
    ```bash
    ros2 launch tour_guide_tb4 tour_guide.launch.py sim:=false \
-       map:=$HOME/maps/repf_b4_real.yaml stops:=$HOME/maps/stops_real.yaml \
        web:=true web_port:=8000
    ```
 6. Wait for the map server and AMCL to report `active`. In RViz use **2D Pose Estimate**
@@ -249,5 +249,5 @@ ros2 run tour_guide_tb4 voice_eval clips/labels.csv
 - Written but not run yet: the ROS nodes and launch files have not been run in Gazebo or on the
   robot. No ROS install was available while writing them, so expect some fixes on the first Gazebo run
   (that's step 1 of our plan in the report).
-- Still to do on hardware: real SLAM map of B4, measuring the real stop poses, tuning, testing
+- Still to do on hardware: confirm the dock, home and exhibit poses on the saved map, tuning, testing
   with people walking around, and practicing the demo.

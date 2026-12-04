@@ -4,7 +4,7 @@ Usage::
 
     ros2 launch tour_guide_tb4 tour_guide.launch.py                    # Gazebo
     ros2 launch tour_guide_tb4 tour_guide.launch.py sim:=false \
-        map:=$HOME/maps/repf_b4_real.yaml follower:=true tags:=true      # real robot
+        follower:=true tags:=true                                      # real robot
     ros2 launch tour_guide_tb4 tour_guide.launch.py voice:=true web:=true
 
 Then start a tour::
@@ -26,7 +26,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import EnvironmentVariable, EqualsSubstitution, IfElseSubstitution
+from launch.substitutions import EqualsSubstitution, IfElseSubstitution
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node, PushRosNamespace, SetParameter, SetParametersFromFile
 
@@ -50,15 +50,15 @@ def generate_launch_description():
         DeclareLaunchArgument('namespace', default_value='',
                               description='Robot namespace (if the lab robot uses one)'),
         DeclareLaunchArgument(
-            'map', default_value=IfElseSubstitution(
-                sim, PathJoinSubstitution([pkg, 'maps', 'repf_b4.yaml']),
-                PathJoinSubstitution([EnvironmentVariable('HOME'), 'maps', 'repf_b4_real.yaml'])),
+            'map', default_value=PathJoinSubstitution([
+                pkg, 'maps', IfElseSubstitution(sim, 'repf_b4.yaml', 'repf_b4_real.yaml')]),
             description='Saved map YAML for localization and tour planning'),
         DeclareLaunchArgument('nav2_params', default_value=PathJoinSubstitution(
                               [pkg, 'config', 'nav2.yaml']), description='Nav2 parameters'),
-        DeclareLaunchArgument('stops', default_value=PathJoinSubstitution(
-                              [pkg, 'config', 'stops.yaml']),
-                              description='Stops file (update it to match the real map)'),
+        DeclareLaunchArgument(
+            'stops', default_value=PathJoinSubstitution([
+                pkg, 'config', IfElseSubstitution(sim, 'stops.yaml', 'stops_real.yaml')]),
+            description='Tour stops in the selected map frame'),
         DeclareLaunchArgument('rviz', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('safety', default_value='true', choices=['true', 'false'],
                               description='Run the Project 1 safety layer under Nav2'),
