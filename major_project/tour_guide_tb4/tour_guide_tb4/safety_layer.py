@@ -17,6 +17,7 @@ Keyboard override, in a second terminal::
 
 import math
 import random
+import time
 from typing import Optional
 
 from geometry_msgs.msg import Twist, TwistStamped
@@ -61,6 +62,7 @@ class SafetyLayer(Node):
             'robot_radius': 0.17,
             'backup_distance': 0.15,
             'backup_speed': 0.10,
+            'base_bump_reflex': True,
             'base_frame': 'base_link',
             'laser_yaw_fallback': math.pi / 2.0,
             'tf_wait_time': 5.0,
@@ -74,6 +76,7 @@ class SafetyLayer(Node):
             turn_speed=p('turn_speed'), escape_spread=math.radians(p('escape_spread_deg')),
             backup_distance=p('backup_distance'), backup_speed=p('backup_speed'),
             escape_enabled=p('escape_enabled'),
+            base_bump_reflex=p('base_bump_reflex'),
             rng=random.Random(None if seed < 0 else seed))
 
         self._nav: Optional[MotionCommand] = None
@@ -84,6 +87,10 @@ class SafetyLayer(Node):
         self._scan_time: Optional[Time] = None
         self._laser_yaw: Optional[float] = None
         self._bumped = False
+        self._hazard_time: Optional[Time] = None
+        self._odom_time: Optional[Time] = None
+        self._bump_only = False
+        self._backup_limited = False
         self._bump_count = 0
         self._yaw = 0.0
         self._last_xy = None
@@ -132,10 +139,18 @@ class SafetyLayer(Node):
         self._teleop_time = self.get_clock().now()
 
     def _on_hazards(self, msg: HazardDetectionVector) -> None:
+        self._hazard_time = self.get_clock().now()
         bumped = any(d.type == HazardDetection.BUMP for d in msg.detections)
+        self._bump_only = bumped and all(d.type == HazardDetection.BUMP for d in msg.detections)
+        limited = any(d.type == HazardDetection.BACKUP_LIMIT for d in msg.detections)
+        if limited and not self._backup_limited:
+            self.get_logger().warn('Create 3 reports BACKUP_LIMIT. Reverse travel is limited.')
+        self._backup_limited = limited
+        if bumped != self._bumped:
+            self._nav_time = None  # require a new monitored command after contact changes
         if bumped and not self._bumped:
             self._bump_count += 1
-            self.get_logger().warn('Bumper pressed. Holding stop until the bumper releases.')
+            self.get_logger().warn('Bumper contact detected.')
         self._bumped = bumped
 
     def _on_scan(self, msg: LaserScan) -> None:
@@ -152,6 +167,7 @@ class SafetyLayer(Node):
                     self._laser_yaw = self._param('laser_yaw_fallback')
 
     def _on_odom(self, msg: Odometry) -> None:
+        self._odom_time = self.get_clock().now()
         q = msg.pose.pose.orientation
         self._yaw = yaw_from_quaternion(q.x, q.y, q.z, q.w)
         x, y = msg.pose.pose.position.x, msg.pose.pose.position.y
@@ -183,7 +199,9 @@ class SafetyLayer(Node):
         snapshot = SafetySnapshot(
             bumper_pressed=self._bumped, teleop_command=teleop, front=self._front(),
             yaw=self._yaw, forward_odometer=self._forward, nav_command=nav,
-            bump_count=self._bump_count, odometer=self._odometer)
+            bump_count=self._bump_count, odometer=self._odometer, now=time.monotonic(),
+            contact_reverse_allowed=(self._bump_only and 0 <= self._age(self._hazard_time) < 0.5
+                                     and 0 <= self._age(self._odom_time) < 0.5))
         name, command = self._arbiter.arbitrate(snapshot)
         if name == 'none':
             if self._last_name != 'none':

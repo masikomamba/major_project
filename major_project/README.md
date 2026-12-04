@@ -43,7 +43,7 @@ $ ros2 run tour_guide_tb4 plan_tour --limit 150 --png route.png
 
 | From | Reused as |
 |---|---|
-| P1 `HaltOnBump` | Safety layer priority 1: stop while the bumper is pressed |
+| P1 `HaltOnBump` | Stops on contact. Hardware uses the Create 3 bump reflex and can pass a bounded, straight Nav2 reverse during sustained front contact. |
 | P1 `KeyboardTeleop` | Safety layer priority 2: hold a key to take over from the tour, let go to hand it back |
 | P1 `EscapeSymmetric` | Safety layer priority 4: turn around if boxed in (only while Nav2 is driving) |
 | P1 `PriorityArbiter` | Runs the safety layer. The same "higher priority always wins" idea is why operator commands (pause, skip, end) always beat the plan |
@@ -163,14 +163,25 @@ ros2 launch tour_guide_tb4 tour_guide.launch.py follower:=true  # "Please follow
    at the robot's actual position and heading. Check that the scan lines up with the walls.
    The controller starts the navigation lifecycle manager's activation sequence once it
    sees the map-to-base transform. The web panel shows progress and accepts Start after
-   activation succeeds. If the docked robot supplies no scans, use the robot's usual
-   undock procedure in clear space, confirm `/scan` is publishing, then set the pose.
+   activation succeeds. If the robot reports that it is docked, Start can send the
+   Create 3 undock action before localization. Allow space to undock, set its pose if needed,
+   and the requested tour proceeds after Nav2 activates. End cancels a tour waiting for Nav2.
    If you know the dock pose in this map, `set_initial_pose:=true`
    enables automatic seeding while the robot reports that it is docked.
 7. After a few tours, `ros2 run tour_guide_tb4 leg_stats` shows the real average speed; set
    `use_logged_speed: true` in `config/tour_params.yaml` to plan with it instead of 0.2 m/s.
 
 ### Checking the lab launch
+
+On hardware the Create 3 bump reflex handles contact separation. Check the base settings
+with `ros2 param get /motion_control reflexes_enabled` and
+`ros2 param get /motion_control reflexes.REFLEX_BUMP`. Both should be true for native
+bump recovery. During sustained contact the tour can also pass a straight reverse from
+Nav2's collision monitor if recent odometry and hazard reports show only a bumper event.
+That fallback is limited to 0.10 m/s, 0.15 m and three seconds at the default settings.
+Hardware adds no fixed reverse after release. A `BACKUP_LIMIT` warning identifies a
+base restriction on reverse travel. The simulator retains its distance-limited backup
+after release with a timeout if odometry shows no progress.
 
 Run these in a second terminal with the same ROS environment and domain. The examples
 assume the robot has an empty namespace. For a namespaced robot, prefix the node and

@@ -107,7 +107,9 @@ def generate_launch_description():
                  'follower_check': LaunchConfiguration('follower'),
              }]),
         Node(package='tour_guide_tb4', executable='safety_layer', name='safety_layer',
-             output='screen', remappings=tf_remaps, parameters=[tour_params, sim_time],
+             output='screen', remappings=tf_remaps, parameters=[
+                 tour_params, sim_time,
+                 {'base_bump_reflex': IfElseSubstitution(sim, 'false', 'true')}],
              condition=IfCondition(LaunchConfiguration('safety'))),
         Node(package='tour_guide_tb4', executable='voice_command', name='voice_command',
              output='screen', parameters=[tour_params],

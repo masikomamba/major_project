@@ -49,6 +49,9 @@ class TourRobot:
     def start_undock(self) -> None:
         """Begin undocking."""
 
+    def cancel_undock(self) -> None:
+        """Cancel an unfinished undock action."""
+
     def start_dock(self) -> None:
         """Begin docking."""
 
@@ -136,6 +139,7 @@ class TourState:
 
     IDLE = 'idle'
     UNDOCKING = 'undocking'
+    WAITING_FOR_NAVIGATION = 'waiting_for_navigation'
     NAVIGATING = 'navigating'
     CHECKING_TAG = 'checking_tag'
     PRESENTING = 'presenting'
@@ -162,6 +166,7 @@ class TourController:
         self._on_event = on_event
         self._on_leg = on_leg
         self.events: List[Tuple[float, str]] = []
+        self.navigation_startup = SUCCEEDED  # standalone tours use externally managed Nav2
         self._reset()
 
     # ------------------------------------------------------------- state
@@ -314,6 +319,8 @@ class TourController:
         self._event('Resumed')
         if resume_to == TourState.RETURNING:
             self._return_home(announce=False)
+        elif resume_to == TourState.WAITING_FOR_NAVIGATION:
+            self._enter(TourState.WAITING_FOR_NAVIGATION)
         elif resume_to == TourState.NAVIGATING:
             self._replan()  # the pause used up time; maybe drop something
             self._go_next(keep_attempt=True)
@@ -350,6 +357,11 @@ class TourController:
         self._event('Tour ended by operator')
         if self.state == TourState.UNDOCKING:
             return 'Ending after undocking.'
+        if self.state == TourState.WAITING_FOR_NAVIGATION or (
+                self.state == TourState.PAUSED and
+                self._paused_from == TourState.WAITING_FOR_NAVIGATION):
+            self._finish('Tour ended before navigation')
+            return 'Ended.'
         self._halt_activity()
         self._paused_from = None
         self.robot.say(self.config.end_text)
@@ -506,6 +518,7 @@ class TourController:
             TourState.IDLE: lambda: None,
             TourState.PAUSED: lambda: None,
             TourState.UNDOCKING: self._step_undocking,
+            TourState.WAITING_FOR_NAVIGATION: self._step_waiting_for_navigation,
             TourState.NAVIGATING: self._step_navigating,
             TourState.CHECKING_TAG: self._step_tag,
             TourState.PRESENTING: self._step_presenting,
@@ -517,17 +530,33 @@ class TourController:
     def _step_undocking(self) -> None:
         status = self.robot.dock_status()
         timed_out = self.robot.now() - self._timer_start > self.config.undock_timeout
-        if status == ACTIVE and not timed_out:
+        awaiting_release = status == SUCCEEDED and self.robot.is_docked() is True
+        if (status == ACTIVE or awaiting_release) and not timed_out:
             return
-        if status != SUCCEEDED and self.robot.is_docked():
+        if timed_out or status != SUCCEEDED:
+            if status == ACTIVE:
+                self.robot.cancel_undock()
             self._event('Could not undock')
             self.robot.say('Sorry, I could not get off my dock.')
             self._finish('Tour failed')
             return
         self._event('Undocked')
+        if self.navigation_startup != SUCCEEDED or self.robot.pose() is None:
+            if self._ending:
+                self._finish('Tour ended after undocking')
+            else:
+                self._event('Waiting for localization and navigation before driving')
+                self._enter(TourState.WAITING_FOR_NAVIGATION)
+            return
         if self._ending:
             self._return_home(announce=False)
         else:
+            self._go_next()
+
+    def _step_waiting_for_navigation(self) -> None:
+        if self.navigation_startup == FAILED:
+            self._finish('Navigation startup failed')
+        elif self.navigation_startup == SUCCEEDED and self.robot.pose() is not None:
             self._go_next()
 
     def _step_navigating(self) -> None:

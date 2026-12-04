@@ -3,7 +3,8 @@
 from conftest import FakeRobot, run
 
 from tour_guide_tb4.commands import Command, parse_command
-from tour_guide_tb4.tour_logic import TourConfig, TourController, TourState
+from tour_guide_tb4.tour_logic import (
+    ACTIVE, FAILED, SUCCEEDED, TourConfig, TourController, TourState)
 
 
 def make(planner, robot, **config):
@@ -190,6 +191,35 @@ def test_failed_undock_ends_the_tour(planner, robot):
     assert controller.state == TourState.IDLE
     assert 'failed' in controller.last_result
     assert robot.goals == []
+
+
+def test_docked_tour_waits_for_navigation_after_undock(planner, robot):
+    controller, _ = make(planner, robot)
+    controller.navigation_startup = ACTIVE
+    controller.handle(parse_command('start welcome'))
+    run(controller, robot, until=lambda: controller.state == TourState.WAITING_FOR_NAVIGATION)
+    assert not robot.docked and not robot.goals
+    assert controller.handle(Command('start')).startswith('A tour is already')
+    controller.step()
+    assert not robot.goals
+    controller.navigation_startup = SUCCEEDED
+    controller.step()
+    assert robot.goals == ['welcome']
+
+
+def test_ending_or_failing_while_waiting_never_sends_a_goal(planner, robot):
+    controller, _ = make(planner, robot)
+    for outcome in ('end', 'failure'):
+        robot.docked = True
+        controller.navigation_startup = ACTIVE
+        controller.handle(Command('start'))
+        run(controller, robot, until=lambda: controller.state == TourState.WAITING_FOR_NAVIGATION)
+        if outcome == 'end':
+            controller.handle(Command('end'))
+        else:
+            controller.navigation_startup = FAILED
+        controller.step()
+        assert not controller.active and not robot.goals
 
 
 def test_commands_rejected_in_the_wrong_state(planner, robot):

@@ -35,6 +35,7 @@ def test_waits_for_tf_and_service_before_startup(controller_type):
 @pytest.mark.parametrize('success', [False, True])
 def test_start_requires_successful_activation(controller_type, success):
     node = Mock()
+    node.tour.active = False
     node.tour.handle.return_value = 'Started'
     future = Mock()
     future.exception.return_value = None
@@ -48,6 +49,20 @@ def test_start_requires_successful_activation(controller_type, success):
     else:
         node.tour.handle.assert_not_called()
         assert 'Nav2 startup failed' in reply
+
+
+@pytest.mark.parametrize('docked', [True, False, None])
+def test_early_start_requires_confirmed_dock(controller_type, docked):
+    node = Mock()
+    node.tour.active = False
+    node.tour.navigation_startup = 'active'
+    node.tour.config.undock_at_start = True
+    node.tour.handle.return_value = 'Started'
+    node._navigation_wait = 'Waiting for localization.'
+    node.robot.is_docked.return_value = docked
+    reply = controller_type._apply(node, Command('start'))
+    assert node.tour.handle.called == (docked is True)
+    assert reply.startswith('Started' if docked else 'Cannot start')
 
 
 def test_seed_respects_existing_pose_and_dock_status(controller_type):

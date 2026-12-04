@@ -12,8 +12,9 @@ Project 1, and four of the behaviors are reused straight from
    only while Nav2 is driving (:class:`EscapeWhileNavigating`)
 5. :class:`NavPassThrough`  (new)   otherwise pass Nav2's command through
 
-If the bumper hits something, layers 1 and 3 stop and back the robot up
-before the planner even knows anything happened. Nothing here imports ROS.
+On hardware the Create 3 provides the bump reflex. A bounded Nav2 reverse
+may pass during sustained bumper-only contact, and there is no extra
+post-release backup. Nothing here imports ROS.
 """
 
 from dataclasses import dataclass
@@ -43,6 +44,42 @@ class SafetySnapshot(SensorSnapshot):
     nav_command: Optional[MotionCommand] = None
     bump_count: int = 0
     odometer: float = 0.0
+    now: float = 0.0
+    contact_reverse_allowed: bool = False
+
+
+class NavBackupOnContact(Behavior):
+    """Pass a bounded, collision-monitored reverse during a sustained front bump."""
+
+    name = 'backup'
+
+    def __init__(self, distance: float, speed: float):
+        """Set maximum reverse distance and speed for one contact."""
+        self._distance = distance
+        self._speed = speed
+        self._seen = None
+        self._deadline = None
+        self._origin = 0.0
+
+    def compute(self, sensors: SafetySnapshot) -> Optional[MotionCommand]:
+        """Leave the initial stop and any unsafe or stale command to HaltOnBump."""
+        if not sensors.bumper_pressed:
+            self._seen = None
+            return None
+        if sensors.bump_count != self._seen:
+            self._seen = sensors.bump_count
+            self._origin = sensors.odometer
+            self._deadline = None
+            return None
+        nav = sensors.nav_command
+        if (not sensors.contact_reverse_allowed or sensors.teleop_command is not None
+                or nav is None or nav.linear >= 0 or nav.angular != 0 or self._speed <= 0):
+            return None
+        if self._deadline is None:
+            self._deadline = sensors.now + 2 * self._distance / self._speed
+        if sensors.now >= self._deadline or sensors.odometer - self._origin >= self._distance:
+            return None
+        return MotionCommand(max(nav.linear, -self._speed), 0.0)
 
 
 class BackUpAfterBump(Behavior):
@@ -60,6 +97,7 @@ class BackUpAfterBump(Behavior):
         self._speed = speed
         self._seen = 0
         self._start: Optional[float] = None
+        self._deadline = 0.0
 
     def compute(self, sensors: SensorSnapshot) -> Optional[MotionCommand]:
         """Back up after a new bump until ``distance`` has been covered."""
@@ -68,9 +106,13 @@ class BackUpAfterBump(Behavior):
         if count > self._seen:
             self._seen = count
             self._start = odometer
+            if self._speed <= 0:
+                self._start = None
+                return None
+            self._deadline = sensors.now + 2 * self._distance / self._speed
         if self._start is None:
             return None
-        if odometer - self._start >= self._distance:
+        if odometer - self._start >= self._distance or sensors.now >= self._deadline:
             self._start = None
             return None
         return MotionCommand(-self._speed, 0.0)
@@ -114,13 +156,15 @@ def build_safety_arbiter(turn_speed: float = 1.0,
                          escape_spread: float = math.radians(30.0),
                          backup_distance: float = 0.15, backup_speed: float = 0.1,
                          escape_enabled: bool = True,
-                         rng: Optional[random.Random] = None) -> PriorityArbiter:
+                         rng: Optional[random.Random] = None,
+                         base_bump_reflex: bool = False) -> PriorityArbiter:
     """Build the safety layer's arbiter, highest priority first."""
-    behaviors: List[Behavior] = [
-        HaltOnBump(),
-        KeyboardTeleop(),
-        BackUpAfterBump(backup_distance, backup_speed),
-    ]
+    behaviors: List[Behavior] = []
+    if base_bump_reflex:
+        behaviors.append(NavBackupOnContact(backup_distance, backup_speed))
+    behaviors.extend([HaltOnBump(), KeyboardTeleop()])
+    if not base_bump_reflex:
+        behaviors.append(BackUpAfterBump(backup_distance, backup_speed))
     if escape_enabled:
         behaviors.append(EscapeWhileNavigating(turn_speed, escape_spread, rng))
     behaviors.append(NavPassThrough())

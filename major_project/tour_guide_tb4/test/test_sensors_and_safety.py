@@ -92,6 +92,34 @@ def test_escape_only_while_navigating():
     assert name == 'escape' and command.angular != 0.0
 
 
+def test_hardware_contact_stops_then_allows_only_filtered_straight_reverse():
+    arbiter = build_safety_arbiter(base_bump_reflex=True)
+    reverse = MotionCommand(-0.2, 0.0)
+    contact = dict(bumper_pressed=True, bump_count=1, contact_reverse_allowed=True)
+    assert arbiter.arbitrate(snapshot(nav_command=reverse, **contact))[0] == 'halt'
+    for nav in (None, MotionCommand(0.2, 0.0), MotionCommand(-0.1, 0.3)):
+        assert arbiter.arbitrate(snapshot(nav_command=nav, **contact))[0] == 'halt'
+    assert arbiter.arbitrate(snapshot(nav_command=reverse, **contact)) == (
+        'backup', MotionCommand(-0.1, 0.0))
+    contact['contact_reverse_allowed'] = False
+    assert arbiter.arbitrate(snapshot(nav_command=reverse, **contact))[0] == 'halt'
+    contact['contact_reverse_allowed'] = True
+    assert arbiter.arbitrate(snapshot(nav_command=reverse, odometer=0.16, **contact))[0] == 'halt'
+    assert arbiter.arbitrate(snapshot(bump_count=1))[0] == 'none'
+
+
+def test_stalled_reverse_expires_in_hardware_and_simulation():
+    for hardware in (True, False):
+        arbiter = build_safety_arbiter(base_bump_reflex=hardware)
+        contact = dict(bumper_pressed=True, bump_count=1, contact_reverse_allowed=True)
+        nav = MotionCommand(-0.05, 0.0) if hardware else None
+        assert arbiter.arbitrate(snapshot(nav_command=nav, **contact))[0] == 'halt'
+        contact['bumper_pressed'] = hardware
+        assert arbiter.arbitrate(snapshot(nav_command=nav, now=2.0, **contact))[0] == 'backup'
+        result = arbiter.arbitrate(snapshot(nav_command=nav, now=5.1, **contact))
+        assert result[0] == ('halt' if hardware else 'none')
+
+
 @pytest.mark.parametrize('nav', [MotionCommand(-0.1, 0.0), MotionCommand(0.0, 0.0),
                                  MotionCommand(0.0, 0.5)])
 def test_escape_yields_to_nav_recovery_or_stop(nav):

@@ -141,6 +141,7 @@ class RosTourRobot(TourRobot):
 
         self._docked: Optional[bool] = None
         self._scan: Optional[LaserScan] = None
+        self._last_scan_time: Optional[Time] = None
         self._laser_yaw: Optional[float] = None
         self._tag_seen = {}
         self._override_time: Optional[Time] = None
@@ -161,12 +162,20 @@ class RosTourRobot(TourRobot):
 
     def _on_scan(self, msg: LaserScan) -> None:
         self._scan = msg
+        self._last_scan_time = self._node.get_clock().now()
         if self._laser_yaw is None:
             self._laser_yaw = self._node.lookup_yaw(self._node.param('base_frame'),
                                                     msg.header.frame_id)
 
+    def has_recent_scan(self) -> bool:
+        """Report whether this controller received a lidar scan in the last two seconds."""
+        return 0.0 <= self._age(self._last_scan_time) <= 2.0
+
     def _on_safety(self, msg: String) -> None:
-        if msg.data in OVERRIDE_BEHAVIORS:
+        if msg.data == 'halt':
+            # Sustained contact can last forever. Let the normal leg retry/skip timer run.
+            self._override_time = None
+        elif msg.data in OVERRIDE_BEHAVIORS:
             self._override_time = self._node.get_clock().now()
 
     def _on_tags(self, msg) -> None:
@@ -201,6 +210,10 @@ class RosTourRobot(TourRobot):
         """Send the Create 3 dock action."""
         self._dock_runner = self._dock
         self._dock.send(Dock.Goal())
+
+    def cancel_undock(self) -> None:
+        """Cancel the Create 3 undock goal."""
+        self._undock.cancel()
 
     def dock_status(self) -> str:
         """Return the status of the last dock or undock."""
@@ -343,7 +356,8 @@ class TourGuideNode(Node):
             self._pose_timer = self.create_timer(3.0, self._maybe_set_initial_pose)
         self._navigation_wait = ''
         if p('start_navigation_after_localization'):
-            self._navigation_wait = 'Waiting for localization. Set 2D Pose Estimate in RViz.'
+            self.tour.navigation_startup = ACTIVE
+            self._navigation_wait = 'Waiting for the robot pose in the map frame.'
             self.get_logger().info(self._navigation_wait)
             self._nav_manager = self.create_client(
                 ManageLifecycleNodes, 'lifecycle_manager_navigation/manage_nodes')
@@ -402,7 +416,8 @@ class TourGuideNode(Node):
         try:
             tf = self._tf_buffer.lookup_transform(self.param('map_frame'),
                                                   self.param('base_frame'), Time())
-        except TransformException:
+        except TransformException as error:
+            self._pose_tf_error = str(error)
             return None
         t, r = tf.transform.translation, tf.transform.rotation
         return Pose2D(t.x, t.y, yaw_from_quaternion(r.x, r.y, r.z, r.w))
@@ -450,6 +465,18 @@ class TourGuideNode(Node):
     def _maybe_start_navigation(self) -> None:
         """Activate navigation once the global costmap can locate the robot."""
         if self.lookup_pose() is None:
+            if self.robot.has_recent_scan():
+                self._navigation_wait = (
+                    f'Lidar scans received. Waiting for TF: {self._pose_tf_error}. '
+                    'Check that AMCL is active and received the pose in the map frame.')
+            elif self.robot.is_docked() is True:
+                self._navigation_wait = 'Robot is docked and no recent lidar scan has arrived.'
+                if self.tour.config.undock_at_start and not self.tour.active:
+                    self._navigation_wait += ' Use Start to undock in clear space.'
+            else:
+                self._navigation_wait = (
+                    f'No recent lidar scan on {self.resolve_topic_name("scan")}. '
+                    'Check the lidar and robot namespace.')
             return
         if not self._nav_manager.service_is_ready():
             self._navigation_wait = 'Waiting for the Nav2 navigation lifecycle manager.'
@@ -463,9 +490,11 @@ class TourGuideNode(Node):
 
     def _on_navigation_started(self, future) -> None:
         if future.exception() is None and future.result().success:
+            self.tour.navigation_startup = SUCCEEDED
             self._navigation_wait = ''
             self.get_logger().info('Navigation active. Ready to start a tour.')
         else:
+            self.tour.navigation_startup = FAILED
             self._navigation_wait = 'Nav2 startup failed. Check the lifecycle manager log.'
             self.get_logger().error(self._navigation_wait)
 
@@ -483,7 +512,12 @@ class TourGuideNode(Node):
             self.get_logger().warn(f'Could not log leg time: {error}')
 
     def _apply(self, command: Command) -> str:
-        if command.kind == 'start' and self._navigation_wait:
+        if (command.kind == 'start' and not self.tour.active and self.tour.config.undock_at_start
+                and self.robot.is_docked() is None):
+            reply = 'Cannot start. Waiting for the Create 3 dock_status message.'
+        elif (command.kind == 'start' and self._navigation_wait and not self.tour.active
+                and not (self.tour.navigation_startup == ACTIVE
+                         and self.tour.config.undock_at_start and self.robot.is_docked() is True)):
             reply = 'Cannot start. ' + self._navigation_wait
         else:
             reply = self.tour.handle(command)
@@ -578,6 +612,7 @@ class TourGuideNode(Node):
     def stop_everything(self) -> None:
         """Cancel goals and speech on shutdown."""
         self.robot.cancel_navigation()
+        self.robot.cancel_undock()
         self.robot.stop_speaking()
 
 
