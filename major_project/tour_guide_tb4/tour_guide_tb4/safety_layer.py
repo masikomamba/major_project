@@ -34,7 +34,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from reactive_tb4.behaviors import MotionCommand, STOP
 from reactive_tb4.geometry_utils import yaw_from_quaternion
 from reactive_tb4.perception import analyze_front, FrontObstacleReport
-from tour_guide_tb4.safety import build_safety_arbiter, SafetySnapshot
+from tour_guide_tb4.safety import build_safety_arbiter, contact_sensor_blocker, SafetySnapshot
 
 
 class SafetyLayer(Node):
@@ -89,7 +89,9 @@ class SafetyLayer(Node):
         self._bumped = False
         self._hazard_time: Optional[Time] = None
         self._odom_time: Optional[Time] = None
-        self._bump_only = False
+        self._other_hazards = set()
+        self._last_hold_reason = None
+        self._reverse_start_xy = None
         self._backup_limited = False
         self._bump_count = 0
         self._yaw = 0.0
@@ -141,7 +143,7 @@ class SafetyLayer(Node):
     def _on_hazards(self, msg: HazardDetectionVector) -> None:
         self._hazard_time = self.get_clock().now()
         bumped = any(d.type == HazardDetection.BUMP for d in msg.detections)
-        self._bump_only = bumped and all(d.type == HazardDetection.BUMP for d in msg.detections)
+        self._other_hazards = {d.type for d in msg.detections if d.type != HazardDetection.BUMP}
         limited = any(d.type == HazardDetection.BACKUP_LIMIT for d in msg.detections)
         if limited and not self._backup_limited:
             self.get_logger().warn('Create 3 reports BACKUP_LIMIT. Reverse travel is limited.')
@@ -196,18 +198,41 @@ class SafetyLayer(Node):
         nav = self._nav if self._age(self._nav_time) < self._param('nav_timeout') else None
         teleop = self._teleop if self._age(self._teleop_time) < \
             self._param('teleop_timeout') else None
+        sensor_blocker = contact_sensor_blocker(
+            self._other_hazards, self._age(self._hazard_time), self._age(self._odom_time)
+        ) if self._bumped else None
         snapshot = SafetySnapshot(
             bumper_pressed=self._bumped, teleop_command=teleop, front=self._front(),
             yaw=self._yaw, forward_odometer=self._forward, nav_command=nav,
             bump_count=self._bump_count, odometer=self._odometer, now=time.monotonic(),
-            contact_reverse_allowed=(self._bump_only and 0 <= self._age(self._hazard_time) < 0.5
-                                     and 0 <= self._age(self._odom_time) < 0.5))
+            contact_reverse_allowed=self._bumped and sensor_blocker is None)
         name, command = self._arbiter.arbitrate(snapshot)
         if name == 'none':
             if self._last_name != 'none':
                 self._publish(STOP)  # one stop, then stay quiet
         else:
             self._publish(command)
+        if name in ('nav', 'backup') and command.linear < 0:
+            if self._reverse_start_xy is None and self._last_xy is not None:
+                self._reverse_start_xy = self._last_xy
+                self.get_logger().info(f'Passing reverse to cmd_vel: {command.linear:.3f} m/s')
+        elif self._reverse_start_xy is not None:
+            distance = math.dist(self._reverse_start_xy, self._last_xy)
+            self.get_logger().info(f'Reverse output ended. Odometry displacement: {distance:.3f} m')
+            self._reverse_start_xy = None
+        reason = None
+        if name == self._last_name == 'halt' and self._param('base_bump_reflex'):
+            if sensor_blocker:
+                reason = sensor_blocker
+            elif teleop is not None:
+                reason = 'Keyboard command is active.'
+            elif nav is None or nav.linear >= 0 or nav.angular != 0:
+                reason = 'Waiting for straight reverse from the Nav2 collision monitor.'
+            else:
+                reason = 'Contact reverse speed, distance or time limit reached.'
+        if reason and reason != self._last_hold_reason:
+            self.get_logger().warn(f'Bumper hold: {reason}')
+        self._last_hold_reason = reason
         if name != self._last_name:
             self.get_logger().info(f'Safety layer: {name}')
             self._last_name = name

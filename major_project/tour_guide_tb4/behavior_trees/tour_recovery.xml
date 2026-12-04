@@ -23,7 +23,7 @@
               <Sequence>
                 <!-- nav2_msgs/action/FollowPath.FAILED_TO_MAKE_PROGRESS -->
                 <ScriptCondition code="follow_path_error_code == 105"/>
-                <BackUp backup_dist="0.10" backup_speed="0.08" time_allowance="3.0" error_code_id="{backup_error_code}"/>
+                <SubTree ID="BackUpAndTurn" _autoremap="true"/>
               </Sequence>
               <ClearEntireCostmap service_name="local_costmap/clear_entirely_local_costmap"/>
             </Fallback>
@@ -44,10 +44,23 @@
             </Sequence>
             <Spin spin_dist="1.57" error_code_id="{spin_error_code}"/>
             <Wait wait_duration="5.0"/>
-            <BackUp backup_dist="0.10" backup_speed="0.08" time_allowance="3.0" error_code_id="{backup_error_code}"/>
+            <SubTree ID="BackUpAndTurn" _autoremap="true"/>
           </RoundRobin>
         </ReactiveFallback>
       </Sequence>
     </RecoveryNode>
+  </BehaviorTree>
+  <BehaviorTree ID="BackUpAndTurn">
+    <Sequence>
+      <BackUp backup_dist="0.10" backup_speed="0.08" time_allowance="3.0" error_code_id="{backup_error_code}"/>
+      <Fallback>
+        <Spin spin_dist="0.7854" time_allowance="4.0" error_code_id="{spin_error_code}"/>
+        <Sequence>
+          <!-- nav2_msgs/action/Spin.COLLISION_AHEAD -->
+          <ScriptCondition code="spin_error_code == 703"/>
+          <Spin spin_dist="-0.7854" time_allowance="4.0" error_code_id="{spin_error_code}"/>
+        </Sequence>
+      </Fallback>
+    </Sequence>
   </BehaviorTree>
 </root>

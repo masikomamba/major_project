@@ -1,13 +1,16 @@
 """Follower check, the safety layer arbiter, and leg-time logging."""
 
 import math
+from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
+from conftest import PACKAGE
 from reactive_tb4.behaviors import MotionCommand
 from reactive_tb4.perception import FrontObstacleReport
 from tour_guide_tb4.follower import nearest_follower
-from tour_guide_tb4.safety import build_safety_arbiter, SafetySnapshot
+from tour_guide_tb4.safety import build_safety_arbiter, contact_sensor_blocker, SafetySnapshot
 from tour_guide_tb4.speed_log import append_leg, estimate_speed, Leg, load_legs
 
 N = 360
@@ -106,6 +109,28 @@ def test_hardware_contact_stops_then_allows_only_filtered_straight_reverse():
     contact['contact_reverse_allowed'] = True
     assert arbiter.arbitrate(snapshot(nav_command=reverse, odometer=0.16, **contact))[0] == 'halt'
     assert arbiter.arbitrate(snapshot(bump_count=1))[0] == 'none'
+
+
+def test_contact_needs_periodic_hazards_and_odometry():
+    assert contact_sensor_blocker(set(), 0.49, 0.49) is None
+    assert 'hazard report' in contact_sensor_blocker(set(), 0.5, 0)
+    assert 'odometry' in contact_sensor_blocker(set(), 0, 0.5)
+    assert '[2, 4]' in contact_sensor_blocker({4, 2}, 0, 0)
+
+
+def test_nav2_turn_requires_successful_backup_and_reverses_turn_only_on_collision():
+    tree = ElementTree.parse(Path(PACKAGE) / 'behavior_trees' / 'tour_recovery.xml')
+    tour = tree.find("BehaviorTree[@ID='Tour']")
+    for branch in ('Sequence', 'RoundRobin'):
+        assert tour.find(f".//{branch}/SubTree[@ID='BackUpAndTurn']") is not None
+    backup, turn = tree.find("BehaviorTree[@ID='BackUpAndTurn']/Sequence")
+    assert backup.tag == 'BackUp' and 0 < float(backup.get('backup_dist')) < 0.15
+    assert turn.tag == 'Fallback'
+    left, alternate = turn
+    check, right = alternate
+    assert left.tag == right.tag == 'Spin'
+    assert float(left.get('spin_dist')) == -float(right.get('spin_dist')) > 0
+    assert alternate.tag == 'Sequence' and check.get('code') == 'spin_error_code == 703'
 
 
 def test_stalled_reverse_expires_in_hardware_and_simulation():

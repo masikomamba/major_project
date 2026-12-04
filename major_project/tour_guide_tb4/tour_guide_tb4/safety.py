@@ -30,6 +30,17 @@ from reactive_tb4.behaviors import (
 OVERRIDE_BEHAVIORS = ('halt', 'teleop', 'backup', 'escape')
 
 
+def contact_sensor_blocker(other_hazards, hazard_age: float, odom_age: float) -> Optional[str]:
+    """Explain which sensor check prevents reversing during bumper contact."""
+    if not 0 <= hazard_age < 0.5:
+        return 'No fresh hazard report within 0.5 s. Check the hazard publication period.'
+    if other_hazards:
+        return f'Create 3 reports additional hazard types {sorted(other_hazards)}.'
+    if not 0 <= odom_age < 0.5:
+        return 'No fresh odometry within 0.5 s.'
+    return None
+
+
 @dataclass(frozen=True)
 class SafetySnapshot(SensorSnapshot):
     """Project 1's sensor snapshot plus what the safety layer needs on top.

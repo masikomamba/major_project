@@ -202,11 +202,26 @@ after release with a timeout if odometry shows no progress.
 With the packaged Nav2 configuration, `Failed to make progress` means the path
 follower missed its 0.30 m movement requirement over 15 seconds. Its first recovery
 for this error requests a 0.10 m Nav2 backup at 0.08 m/s with a three-second
-allowance. A successful backup retries the path. If the backup fails, Nav2 clears
+allowance. After the backup succeeds, Nav2 requests a collision-checked 45-degree
+left turn. If Nav2 predicts a collision on that turn, it tries right. After a
+successful turn it retries path following. If this recovery fails, Nav2 clears
 the local costmap and retries. The request still goes through Nav2's collision
 checks and the hardware safety layer. To confirm which tree the running robot
 loaded, run `ros2 param get /bt_navigator default_nav_to_pose_bt_xml` and look
 for `tour_recovery.xml`.
+
+During a sustained stop, the safety layer prints `Bumper hold` with its reason.
+If the reason is stale hazard data, run `ros2 topic hz /hazard_detection` on the
+lab PC while the robot is idle. This project needs reports at intervals shorter
+than 0.5 s during contact. On Create 3 firmware supporting change-only reporting,
+check the base's **Application → Configuration → Application ROS 2 Parameters
+File**. If configured for change-only reporting, set
+`hazards_pub_fixed_period_ms: 100` and `publish_hazard_msgs: true` in the existing
+`robot_state` node's `ros__parameters` section. Preserve its namespace and the
+other parameters. Save and restart the base application while the tour is stopped,
+then check for about 10 Hz from the public hazard topic before relaunching.
+See the [Create 3 hazard publication settings](https://iroboteducation.github.io/create3_docs/releases/h_2_5/)
+and the [base configuration instructions](https://iroboteducation.github.io/create3_docs/webserver/application/).
 
 Run these in a second terminal with the same ROS environment and domain. The examples
 assume the robot has an empty namespace. For a namespaced robot, prefix the node and
