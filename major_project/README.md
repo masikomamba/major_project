@@ -173,10 +173,26 @@ ros2 launch tour_guide_tb4 tour_guide.launch.py follower:=true  # "Please follow
 
 ### Checking the lab launch
 
-On hardware the Create 3 bump reflex handles contact separation. Check the base settings
-with `ros2 param get /motion_control reflexes_enabled` and
-`ros2 param get /motion_control reflexes.REFLEX_BUMP`. Both should be true for native
-bump recovery. During sustained contact the tour can also pass a straight reverse from
+On hardware, native bump recovery depends on the Create 3 bump reflex. The Jazzy
+Raspberry Pi republisher exposes selected base interfaces. The lab PC can receive
+hazards and odometry even when it cannot query the base's motion-control parameters.
+Discover the public node and topic names in the same ROS environment as the tour:
+
+```bash
+ros2 node list | grep -E '/(safety_layer|create3_republisher|motion_control)$'
+ros2 topic list -t | grep -E '/(hazard_detection|safety/active_behavior|nav_cmd_vel|cmd_vel|odom) '
+```
+
+Use the namespace of your robot. If the public motion-control node is listed, query
+`reflexes_enabled` and `reflexes.REFLEX_BUMP` on that node. Otherwise the base settings
+remain unknown from this check. See the
+[TurtleBot 4 Create 3 republisher documentation](https://turtlebot.github.io/turtlebot4-user-manual/software/create3.html).
+
+While the robot is stopped, compare `safety/active_behavior`, `hazard_detection`,
+and the linear x components of `nav_cmd_vel` (collision-monitor output) and `cmd_vel`
+(command to the base). With the current hardware launch, the safety layer's
+`base_bump_reflex` parameter is true. This parameter selects project behavior and
+does not report the firmware setting. During sustained contact the tour can pass a straight reverse from
 Nav2's collision monitor if recent odometry and hazard reports show only a bumper event.
 That fallback is limited to 0.10 m/s, 0.15 m and three seconds at the default settings.
 Hardware adds no fixed reverse after release. A `BACKUP_LIMIT` warning identifies a
