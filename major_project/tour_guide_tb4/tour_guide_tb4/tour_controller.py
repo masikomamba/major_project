@@ -223,6 +223,9 @@ class RosTourRobot(TourRobot):
         """Send a Nav2 goal."""
         goal = NavigateToPose.Goal()
         goal.pose = self._node.pose_stamped(pose)
+        goal.behavior_tree = self._node.param('tour_behavior_tree')
+        tree = goal.behavior_tree or 'Nav2 default'
+        self._node.get_logger().info(f'Requesting NavigateToPose with behavior tree: {tree}')
         self._nav.send(goal)
 
     def cancel_navigation(self) -> None:
@@ -299,9 +302,9 @@ class TourGuideNode(Node):
     def __init__(self):
         """Load the map and stops, build the planner, and start the timers."""
         super().__init__('tour_controller')
-        self._declare_parameters()
-        p = self.param
         share = get_package_share_directory('tour_guide_tb4')
+        self._declare_parameters(share)
+        p = self.param
         map_yaml = os.path.expanduser(p('map_yaml')) or \
             os.path.join(share, 'maps', 'repf_b4.yaml')
         stops_path = os.path.expanduser(p('stops_file')) or \
@@ -366,8 +369,9 @@ class TourGuideNode(Node):
         self._publish_markers()
 
     # ---------------------------------------------------------------- setup
-    def _declare_parameters(self) -> None:
+    def _declare_parameters(self, share: str) -> None:
         defaults = {
+            'tour_behavior_tree': os.path.join(share, 'behavior_trees', 'tour_recovery.xml'),
             'map_yaml': '',                 # '' = the package's maps/repf_b4.yaml
             'stops_file': '',               # '' = the package's config/stops.yaml
             'rate': 5.0,                    # Hz for the state machine

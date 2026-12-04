@@ -206,9 +206,13 @@ allowance. After the backup succeeds, Nav2 requests a collision-checked 45-degre
 left turn. If Nav2 predicts a collision on that turn, it tries right. After a
 successful turn it retries path following. If this recovery fails, Nav2 clears
 the local costmap and retries. The request still goes through Nav2's collision
-checks and the hardware safety layer. To confirm which tree the running robot
-loaded, run `ros2 param get /bt_navigator default_nav_to_pose_bt_xml` and look
-for `tour_recovery.xml`.
+checks and the hardware safety layer. The tour supplies the installed XML path
+in each NavigateToPose goal, including retries and the return home. Run
+`ros2 param get /tour_controller tour_behavior_tree` to check the selected path
+before moving. Each goal logs `Requesting NavigateToPose with behavior tree:`
+followed by that path. Nav2 reports a load error if it cannot open or parse the
+requested tree. A custom `tour_behavior_tree` path must be readable on the Nav2
+host. An empty string delegates tree selection to Nav2.
 
 During a sustained stop, the safety layer prints `Bumper hold` with its reason.
 If the reason is stale hazard data, run `ros2 topic hz /hazard_detection` on the

@@ -14,6 +14,20 @@ def controller_type():
     return TourGuideNode
 
 
+def test_navigation_goal_includes_selected_tree(controller_type):
+    from geometry_msgs.msg import PoseStamped
+    from tour_guide_tb4.tour_controller import RosTourRobot
+
+    robot = Mock()
+    robot._node.pose_stamped.return_value = PoseStamped()
+    robot._node.param.return_value = '/workspace/share/behavior_trees/tour_recovery.xml'
+    RosTourRobot.navigate(robot, Mock())
+    robot._node.param.assert_called_once_with('tour_behavior_tree')
+    goal, = robot._nav.send.call_args.args
+    assert goal.behavior_tree == robot._node.param.return_value
+    assert goal.pose == robot._node.pose_stamped.return_value
+
+
 def test_waits_for_tf_and_service_before_startup(controller_type):
     node = Mock()
     node.lookup_pose.return_value = None
