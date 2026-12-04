@@ -1,0 +1,102 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Robot Code Documentation</title>
+<link rel="stylesheet" href="style.css"></head><body>
+<h1>Robot Code Documentation</h1>
+<p class="sub">CS 4023/5023 Intro to Intelligent Robotics, Project 2: Reactive TurtleBot 4</p>
+<p class="authors">Jayce Easter and Masiko Mamba</p>
+
+<h2>1. Which architecture we used and why</h2>
+<p>We used a priority-based architecture, also called pseudo-subsumption (from Jones, Flynn and
+Seiger). The idea is simple: each behavior is its own separate piece of code. Ten times a second,
+every behavior looks at the sensors and either says "I want control, here's how to drive" or stays
+quiet. A piece of code called the arbiter goes down the list from most important to least important,
+and the first behavior that wants control wins. Everything below it gets overridden for that moment.
+Figure 3 shows the stack.</p>
+<figure><img src="fig3_behaviors.png" alt="The six behaviors stacked by priority"></figure>
+<p>We picked this for three reasons:</p>
+<p><b>It matches the assignment.</b> The assignment already gives the behaviors as a priority list. A
+priority arbiter is basically that list turned into code, so it is easy to check that the robot does
+what the spec says.</p>
+<p><b>Schema theory didn't fit our top behaviors.</b> Schemas blend all the behaviors together by
+adding up their motor commands. That is nice for smooth motion, but "stop when you bump something"
+needs to win completely, not get averaged with "drive forward."</p>
+<p><b>Full Brooks subsumption was more work than it was worth.</b> Brooks wires together lots of
+small timed state machines. That is a lot to build and debug in ROS for only six behaviors.
+Pseudo-subsumption keeps the main idea (higher behaviors override lower ones, and there is no big
+central plan) but is much simpler.</p>
+<p><b>Where you can see this in the code.</b> It is all in <code>behaviors.py</code>. Each of the six
+behaviors is its own class: <code>HaltOnBump</code>, <code>KeyboardTeleop</code>,
+<code>EscapeSymmetric</code>, <code>AvoidAsymmetric</code>, <code>RandomTurn</code> and
+<code>DriveForward</code>. All of them inherit from a base class called <code>Behavior</code>. Each one
+has a <code>compute()</code> method that returns either a drive command (it wants control) or
+<code>None</code> (it doesn't). The <code>PriorityArbiter</code> class goes through the list in order
+and stops at the first command it gets. That "stop at the first one" is the overriding. The behaviors
+never talk to each other and never look at the map. They just go straight from what the sensors see
+right now to an action, which is what "reactive" means. Mapping is the one extra behavior. Since it
+never drives the wheels, it runs as its own separate program at the same time.</p>
+
+<h2>2. How the code is organized</h2>
+<p>The code is object oriented, and we kept the ROS parts separate from the "thinking" parts.
+<code>behavior_controller.py</code> is the ROS program that drives the robot. When sensor messages
+arrive, it saves the newest ones. Then 10 times a second it packs them up, asks the arbiter which
+behavior wins, and sends that command to the wheels. <code>occupancy_mapper.py</code> is the ROS
+program that draws the map. The actual logic is in plain Python files that don't use ROS at all:
+<code>behaviors.py</code>, <code>perception.py</code>, <code>occupancy_grid.py</code> and
+<code>geometry_utils.py</code>. That let us test the behaviors and the map without a robot or Gazebo
+(the tests are in <code>test/</code>). The code follows the ROS 2 Python style guide (PEP 8 with 99
+character lines, and PEP 257 docstrings). Settings like speeds and distances live in
+<code>config/reactive_params.yaml</code> so they can be changed without editing code.</p>
+<p>The same code runs in Gazebo and on the real TurtleBot 4. It uses the standard TurtleBot 4 topic
+names (<code>scan</code>, <code>odom</code>, <code>hazard_detection</code>, <code>cmd_vel</code>), which
+are the same in both. It reads the time from ROS instead of the computer directly, so the launch file
+can choose between Gazebo's clock and the real clock.</p>
+
+<h2>3. Data structures</h2>
+<p><code>MotionCommand</code> holds two numbers: forward speed and turning speed.
+<code>SensorSnapshot</code> is a bundle of everything the behaviors are allowed to know for one cycle:
+whether the bumper is pressed, the latest keyboard command, what is in front of the robot, which way
+the robot is facing, and how far it has driven forward. Because it's one bundle that can't be changed,
+every behavior sees exactly the same data in the same cycle. <code>FrontObstacleReport</code> stores
+how close the nearest thing is on the front-left and on the front-right, and can answer yes/no
+questions like "is it symmetric?" <code>TurnTracker</code> remembers a turn that is in progress: how
+far we need to turn and how far we've turned so far. <code>LogOddsGrid</code> is the map. It is a grid
+of numbers (one per 5 cm square) plus a second grid that remembers which squares the robot has seen at
+all.</p>
+
+<h2>4. How each part works</h2>
+<p><b>Seeing what's in front (<code>perception.py</code>).</b> The lidar measures distance in
+hundreds of directions all the way around the robot. We only keep the beams within 60 degrees of
+straight ahead. The lidar is mounted turned 90 degrees on the TurtleBot 4, so we correct each beam's
+angle first (the controller looks this angle up from the robot's own description, and falls back to 90
+degrees if it can't). We subtract the robot's radius (0.17 m) so distances are measured from the
+bumper, not the middle of the robot. Then we keep the closest distance on the left and the closest on
+the right. Something is "close" if it is under 1 foot. It is symmetric if both sides are close and
+their distances are within 5 cm of each other. Otherwise, if anything is close, it is asymmetric. The
+example from the assignment (0.7 ft on the left, 0.9 ft straight ahead) is about 6 cm apart, so it
+counts as asymmetric and the robot turns right, which is what the spec asks for.</p>
+<p><b>Halt and keyboard.</b> Halt wins whenever the bumper reports a hit, and it sets both speeds to
+zero. The keyboard behavior wins if a key was pressed in the last 0.75 seconds, and it just passes the
+key command along.</p>
+<p><b>Escape (fixed action pattern).</b> When things look symmetric, escape picks a turn of 180
+degrees plus or minus a random amount up to 30 degrees, turning away from whichever side is a little
+closer. Then it keeps turning until it is done, even if the obstacle stops looking symmetric halfway
+through. Finishing no matter what is what makes it a fixed action pattern instead of a reflex. To
+measure how far it has turned, it adds up the small change in heading every cycle. If halt or the
+keyboard take over, the escape is cancelled.</p>
+<p><b>Avoid (reflex).</b> While things look asymmetric, the robot turns in place away from the closer
+side. It has no memory, so the moment nothing lopsided is within a foot, it stops.</p>
+<p><b>Random turn.</b> The controller keeps a running total of how far the robot has driven forward
+(turning in place and backing up don't count). Every time that goes up by 1 foot, the robot picks a
+random angle between -15 and 15 degrees, turns that much, and starts counting the next foot.</p>
+<p><b>Drive forward</b> always wants control at 0.20 m/s, so it wins whenever nothing else does.</p>
+<p><b>Startup.</b> Our controller waits for the sensors to come online. If the robot is on its
+charging dock (in Gazebo it always spawns there), it tells the robot to undock, and only then starts
+the behaviors. If the lidar ever stops sending data for over a second, the robot stops to be safe.</p>
+<p><b>Mapping (<code>occupancy_grid.py</code>).</b> For each lidar scan, the mapper figures out where
+the lidar is in the room using the robot's odometry. Each square of the map holds a score. Every
+square a laser beam passes through gets its score lowered (probably open floor). The square where the
+beam hits something gets its score raised (probably a wall). Doing this over and over makes the map
+more confident over time. Once a second, the scores are turned into numbers from 0 (free) to 100
+(wall), with -1 for squares never seen, and sent out on <code>/map</code> for RViz to show. As the
+assignment says, the robot only builds the map. It doesn't use it to decide where to go.</p>
+</body></html>

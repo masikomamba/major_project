@@ -1,0 +1,165 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>World and Launch File Documentation</title>
+<link rel="stylesheet" href="style.css"></head><body>
+<h1>World and Launch File Documentation</h1>
+<p class="sub">CS 4023/5023 Intro to Intelligent Robotics, Project 2: Reactive TurtleBot 4</p>
+<p class="authors">Jayce Easter and Masiko Mamba</p>
+
+<h2>1. The big picture</h2>
+<p>Our project uses two kinds of setup files. The world file describes the building the simulated
+robot lives in. The launch files are scripts that start every program the project needs with one
+command, so we don't have to open a bunch of terminals and start things one at a time.</p>
+<p>For Project 2 the same launch command can run our project two ways. By default it opens Gazebo
+(the simulator), loads our building, drops a TurtleBot 4 into it, and starts our two programs, just
+like in Project 1. If you add <code>sim:=false</code>, it skips the simulator and starts only our two
+programs, which then drive a real TurtleBot 4 over the network. One program drives the robot and the
+other one draws a map.</p>
+
+<h2>2. The world file: room_hall.sdf</h2>
+<p>This file is only used in simulation. It is written in SDF, which is a kind of XML, and is
+basically a list of everything that exists in the simulated world. Ours has five parts.</p>
+<ol>
+<li><b>Name and physics.</b> The world is named <code>room_hall</code>. This name matters because the
+TurtleBot 4 uses it to find its lidar and bumper data. The physics settings tell Gazebo to update the
+simulation every 3 milliseconds and to try to run at normal speed.</li>
+<li><b>Plugins.</b> These are add-ons that give the world its basic abilities: Physics makes things
+collide, UserCommands lets us move things with the mouse, SceneBroadcaster sends the picture to the
+Gazebo window, and Contact detects when two things touch, which is how the bumper knows it hit
+something.</li>
+<li><b>Lighting and gravity.</b> One "sun" lights the scene from above. Gravity pulls down at normal
+Earth strength. There is also a magnetic field value, because the robot's motion sensor expects one.</li>
+<li><b>The floor.</b> A flat 50 m by 50 m ground for the robot to drive on.</li>
+<li><b>The walls.</b> Eight boxes that never move, about 4 inches thick and 2 feet tall (taller than
+the lidar, so the laser always hits them). Each wall has a "collision" shape (what the robot and lidar
+run into) and a "visual" shape (what we see). Room walls are tan and hallway walls are blue.</li>
+</ol>
+<p>Figure 1 shows the layout. The room is 15 ft by 10 ft with a 5 ft doorway in the middle of its
+south wall. The 5 ft wide hallway wraps around the south and east sides of the room like a backwards
+L (about 20 ft and 15 ft long), with both ends closed and its own 5 ft doorway in the outer south wall.
+Gazebo uses meters, so we used a small script, <code>tools/gen_world.py</code>, to convert our foot
+measurements and write the file. The point (0, 0) is the inside bottom-left corner of the room.</p>
+<figure><img src="fig1_world.png" alt="Top view of the room and hallway world"></figure>
+
+<h2>3. The launch files</h2>
+<p><b><code>reactive_tb4.launch.py</code> is the one you actually run.</b> It has one main switch,
+<code>sim</code>, and Figure 2 shows what it starts either way.</p>
+<ul>
+<li><b>Always:</b> our two programs, <code>reactive_controller</code> (drives the robot) and
+<code>occupancy_mapper</code> (draws the map). Both read their settings, like speeds and distances,
+from <code>config/reactive_params.yaml</code>. It also opens RViz, a viewer that shows the map being
+drawn, the lidar points and the robot, unless you add <code>rviz:=false</code>.</li>
+<li><b><code>sim:=true</code> (the default):</b> it also runs <code>room_hall_sim.launch.py</code>
+(below) to start the simulator. You can pick where the robot spawns with <code>x</code>,
+<code>y</code> and <code>yaw</code>; by default it is in the middle of the room, facing east.</li>
+<li><b><code>sim:=false</code>:</b> no simulator. The real TurtleBot 4 already runs its own lidar,
+bumper, wheel and dock programs on its own computer, so our programs just connect to those over the
+network.</li>
+</ul>
+<p><b>Which clock the programs use.</b> The launch file also sets a setting called
+<code>use_sim_time</code> to match <code>sim</code>. In simulation, our programs follow Gazebo's
+clock, so everything agrees on the time even if the simulator runs slower than real life. On the real
+robot there is no Gazebo clock, so they use the computer's normal clock. (In Project 1 this was always
+set to the Gazebo clock, so the programs would just sit there waiting on a real robot.)</p>
+<p><b><code>room_hall_sim.launch.py</code></b> starts the simulator by itself. It does four jobs:
+(1) it tells Gazebo which folders to look in, so it can find our world and the robot's 3D models;
+(2) it opens Gazebo with our world file; (3) it starts a "clock bridge" that shares Gazebo's clock
+with ROS; and (4) it runs the official TurtleBot 4 spawn script, which places the robot and its
+charging dock and turns on the robot's sensors. We wrote our own version because the official
+TurtleBot 4 launch file can only load worlds stored inside the TurtleBot 4's own folders.</p>
+
+<figure>
+<svg viewBox="0 0 760 420" xmlns="http://www.w3.org/2000/svg" font-family="DejaVu Sans, Helvetica Neue, Arial, sans-serif">
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M0,0 L10,5 L0,10" fill="none" stroke="#000" stroke-width="1.6"/></marker></defs>
+  <text x="380" y="24" text-anchor="middle" font-size="17">Figure 2: What reactive_tb4.launch.py starts</text>
+  <g stroke="#000" stroke-width="1.3">
+    <rect x="250" y="42" width="260" height="50" rx="3" fill="#fde8b0"/>
+    <rect x="20" y="140" width="220" height="56" rx="3" fill="#d0e2fd"/>
+    <rect x="270" y="140" width="220" height="104" rx="3" fill="#d5f5d0"/>
+    <rect x="520" y="140" width="220" height="56" rx="3" fill="#eeeeee"/>
+    <rect x="20" y="246" width="220" height="104" rx="3" fill="#d0e2fd"/>
+    <rect x="520" y="246" width="220" height="104" rx="3" fill="#f4f4f4"/>
+  </g>
+  <g stroke="#000" stroke-width="1.5" fill="none" marker-end="url(#ah)">
+    <line x1="330" y1="92" x2="140" y2="136"/>
+    <line x1="380" y1="92" x2="380" y2="136"/>
+    <line x1="430" y1="92" x2="620" y2="136"/>
+    <line x1="130" y1="196" x2="130" y2="242"/>
+    <line x1="630" y1="196" x2="630" y2="242"/>
+  </g>
+  <g font-size="15" text-anchor="middle">
+    <text x="380" y="63">reactive_tb4.launch.py</text>
+    <text x="380" y="83">(the one you run)</text>
+    <text x="130" y="163">sim:=true (default)</text>
+    <text x="130" y="184" font-size="13">simulation</text>
+    <text x="630" y="163">sim:=false</text>
+    <text x="630" y="184" font-size="13">real TurtleBot 4</text>
+    <text x="380" y="162">Always started</text>
+  </g>
+  <g font-size="13" text-anchor="middle">
+    <text x="380" y="186">reactive_controller (drives robot)</text>
+    <text x="380" y="206">occupancy_mapper (draws map)</text>
+    <text x="380" y="226">RViz (unless rviz:=false)</text>
+    <text x="130" y="268">room_hall_sim.launch.py:</text>
+    <text x="130" y="287">Gazebo + room_hall.sdf,</text>
+    <text x="130" y="306">clock bridge, spawn robot</text>
+    <text x="130" y="325">+ dock + sensors</text>
+    <text x="630" y="268">nothing extra; the robot's</text>
+    <text x="630" y="287">own computer already runs</text>
+    <text x="630" y="306">lidar, bumpers, wheels</text>
+    <text x="630" y="325">and dock</text>
+  </g>
+  <g font-size="13" text-anchor="middle" fill="#333">
+    <text x="130" y="376">use_sim_time = true</text>
+    <text x="130" y="395">(programs follow Gazebo's clock)</text>
+    <text x="630" y="376">use_sim_time = false</text>
+    <text x="630" y="395">(programs use the computer's clock)</text>
+  </g>
+</svg>
+</figure>
+
+<p><b>What you should see when it starts.</b> If the robot is sitting on its charging dock (in
+Gazebo it always spawns there), our controller first tells it to undock, which makes it back up and
+turn around on its own. Then our behaviors take over and the robot starts driving. The map in RViz
+starts out gray (unknown) and fills in with white floor and black walls as the robot explores.</p>
+
+<h2>4. How to run the project on the CSN Linux boxes</h2>
+<p>This assumes the lab computer already has ROS 2 Jazzy and the TurtleBot 4 packages installed.</p>
+<p><b>Step 1.</b> Open a terminal and load ROS 2. The second line picks the "channel number" our
+programs talk on. In simulation, pick any number from 1 to 100 that nobody else is using, so we don't
+pick up other teams' robots. <b>On the real robot, use the number the robot is set up with</b>
+(otherwise our programs can't see it).</p>
+<pre>source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=42</pre>
+<p><b>Step 2.</b> Make a workspace folder and copy our <code>reactive_tb4</code> package into it:</p>
+<pre>mkdir -p ~/ros2_ws/src
+cp -r ~/Downloads/Intelligent_Robotics_Project_1-masiko/reactive_tb4 ~/ros2_ws/src/</pre>
+<p><b>Step 3.</b> Build the package and load it:</p>
+<pre>cd ~/ros2_ws
+colcon build --packages-select reactive_tb4
+source install/setup.bash</pre>
+<p><b>Step 4a (simulation).</b> Launch the project. Gazebo and RViz open, the robot backs off its
+charging dock, and then it starts exploring and mapping on its own. The terminal prints which behavior
+is in control.</p>
+<pre>ros2 launch reactive_tb4 reactive_tb4.launch.py</pre>
+<p><b>Step 4b (real robot).</b> Turn the TurtleBot 4 on and wait until it is connected to the lab
+network. Put it on the floor with some open space around it (on its dock is fine too). First check
+that the lab computer can see it. The list should include <code>/scan</code>, <code>/odom</code>
+and <code>/hazard_detection</code>; if it doesn't, the domain number from Step 1 is wrong. Then launch
+with the simulator turned off:</p>
+<pre>ros2 topic list
+ros2 launch reactive_tb4 reactive_tb4.launch.py sim:=false</pre>
+<p><b>Step 5 (optional): drive with the keyboard.</b> Open a second terminal and run the
+<code>source</code> and <code>export</code> commands from Steps 1 and 3 again. Then start the keyboard
+program below. Click in that terminal and hold <code>i</code> (forward), <code>j</code> (left),
+<code>l</code> (right) or <code>,</code> (back). About a second after you let go, the robot goes back
+to driving itself.</p>
+<pre>ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args \
+  -p stamped:=true -r cmd_vel:=keyboard/cmd_vel</pre>
+<p><b>Step 6 (optional): see which behavior is active.</b> In another terminal (after the same
+<code>source</code> and <code>export</code> commands):</p>
+<pre>ros2 topic echo /active_behavior</pre>
+<p><b>Step 7.</b> Press Ctrl+C in the launch terminal to shut everything down. On the real robot,
+be ready to pick it up or press its power button if it heads somewhere it shouldn't. If the computer
+is running slow, add <code>rviz:=false</code> to the launch command in Step 4.</p>
+</body></html>

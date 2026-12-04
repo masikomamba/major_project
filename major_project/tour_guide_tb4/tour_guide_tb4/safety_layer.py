@@ -1,0 +1,228 @@
+r"""ROS 2 node for the safety layer: Project 1's behaviors between Nav2 and the wheels.
+
+Nav2's final velocity output (after its collision monitor) is pointed at
+``nav_cmd_vel`` in ``config/nav2.yaml``. This node reads that, the bumper,
+the lidar, odometry and the keyboard, runs the arbiter from
+:mod:`tour_guide_tb4.safety` and publishes the winner on ``cmd_vel``.
+
+When nothing wants control (Nav2 is quiet and no key is held) the node
+sends one stop command and then stays silent, so it never fights the
+Create 3's own dock and undock actions.
+
+Keyboard override, in a second terminal::
+
+    ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args \
+        -p stamped:=true -r cmd_vel:=keyboard/cmd_vel
+"""
+
+import math
+import random
+from typing import Optional
+
+from geometry_msgs.msg import Twist, TwistStamped
+from irobot_create_msgs.msg import HazardDetection, HazardDetectionVector
+from nav_msgs.msg import Odometry
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
+from sensor_msgs.msg import LaserScan
+from std_msgs.msg import String
+from tf2_ros import Buffer, TransformException, TransformListener
+
+from reactive_tb4.behaviors import MotionCommand, STOP
+from reactive_tb4.geometry_utils import yaw_from_quaternion
+from reactive_tb4.perception import analyze_front, FrontObstacleReport
+from tour_guide_tb4.safety import build_safety_arbiter, SafetySnapshot
+
+
+class SafetyLayer(Node):
+    """Priority arbiter over Nav2, the bumper and the keyboard."""
+
+    def __init__(self):
+        """Declare parameters and set up publishers and subscriptions."""
+        super().__init__('safety_layer')
+        defaults = {
+            'rate': 20.0,                  # Hz
+            'nav_topic': 'nav_cmd_vel',    # Nav2's output (collision_monitor cmd_vel_out_topic)
+            'nav_cmd_stamped': True,       # Nav2 enable_stamped_cmd_vel
+            'cmd_vel_stamped': True,       # Create 3 on Jazzy takes TwistStamped
+            'keyboard_topic': 'keyboard/cmd_vel',
+            'keyboard_stamped': True,
+            'nav_timeout': 0.5,            # s before Nav2's last command counts as stale
+            'teleop_timeout': 0.75,        # s a key press keeps control (same as P1)
+            'scan_timeout': 1.0,
+            'turn_speed': 1.0,
+            'escape_enabled': True,
+            'escape_distance': 0.10,       # m past the bumper; much tighter than P1's 1 ft
+            'escape_spread_deg': 30.0,
+            'front_half_angle_deg': 60.0,
+            'symmetry_tolerance': 0.05,
+            'robot_radius': 0.17,
+            'backup_distance': 0.15,
+            'backup_speed': 0.10,
+            'base_frame': 'base_link',
+            'laser_yaw_fallback': math.pi / 2.0,
+            'tf_wait_time': 5.0,
+            'random_seed': -1,
+        }
+        for name, value in defaults.items():
+            self.declare_parameter(name, value)
+        p = self._param
+        seed = p('random_seed')
+        self._arbiter = build_safety_arbiter(
+            turn_speed=p('turn_speed'), escape_spread=math.radians(p('escape_spread_deg')),
+            backup_distance=p('backup_distance'), backup_speed=p('backup_speed'),
+            escape_enabled=p('escape_enabled'),
+            rng=random.Random(None if seed < 0 else seed))
+
+        self._nav: Optional[MotionCommand] = None
+        self._nav_time: Optional[Time] = None
+        self._teleop: Optional[MotionCommand] = None
+        self._teleop_time: Optional[Time] = None
+        self._scan: Optional[LaserScan] = None
+        self._scan_time: Optional[Time] = None
+        self._laser_yaw: Optional[float] = None
+        self._bumped = False
+        self._bump_count = 0
+        self._yaw = 0.0
+        self._last_xy = None
+        self._forward = 0.0
+        self._odometer = 0.0
+        self._last_name = 'none'
+        self._start = self.get_clock().now()
+
+        self._tf_buffer = Buffer()
+        self._tf_listener = TransformListener(self._tf_buffer, self)
+
+        out_type = TwistStamped if p('cmd_vel_stamped') else Twist
+        self._cmd_pub = self.create_publisher(out_type, 'cmd_vel', 10)
+        self._behavior_pub = self.create_publisher(String, 'safety/active_behavior', 10)
+        nav_type = TwistStamped if p('nav_cmd_stamped') else Twist
+        key_type = TwistStamped if p('keyboard_stamped') else Twist
+        self.create_subscription(nav_type, p('nav_topic'), self._on_nav, 10)
+        self.create_subscription(key_type, p('keyboard_topic'), self._on_keyboard, 10)
+        self.create_subscription(HazardDetectionVector, 'hazard_detection', self._on_hazards,
+                                 qos_profile_sensor_data)
+        self.create_subscription(LaserScan, 'scan', self._on_scan, qos_profile_sensor_data)
+        self.create_subscription(Odometry, 'odom', self._on_odom, qos_profile_sensor_data)
+        self.create_timer(1.0 / p('rate'), self._step)
+        self.get_logger().info(f'Safety layer: {p("nav_topic")} -> cmd_vel')
+
+    def _param(self, name: str):
+        return self.get_parameter(name).value
+
+    @staticmethod
+    def _twist(msg):
+        twist = msg.twist if isinstance(msg, TwistStamped) else msg
+        return MotionCommand(twist.linear.x, twist.angular.z)
+
+    def _age(self, stamp: Optional[Time]) -> float:
+        if stamp is None:
+            return math.inf
+        return (self.get_clock().now() - stamp).nanoseconds * 1e-9
+
+    # ------------------------------------------------------------ callbacks
+    def _on_nav(self, msg) -> None:
+        self._nav = self._twist(msg)
+        self._nav_time = self.get_clock().now()
+
+    def _on_keyboard(self, msg) -> None:
+        self._teleop = self._twist(msg)
+        self._teleop_time = self.get_clock().now()
+
+    def _on_hazards(self, msg: HazardDetectionVector) -> None:
+        bumped = any(d.type == HazardDetection.BUMP for d in msg.detections)
+        if bumped and not self._bumped:
+            self._bump_count += 1
+            self.get_logger().warn('Bump! Stopping and backing up.')
+        self._bumped = bumped
+
+    def _on_scan(self, msg: LaserScan) -> None:
+        self._scan = msg
+        self._scan_time = self.get_clock().now()
+        if self._laser_yaw is None:
+            try:
+                tf = self._tf_buffer.lookup_transform(self._param('base_frame'),
+                                                      msg.header.frame_id, Time())
+                r = tf.transform.rotation
+                self._laser_yaw = yaw_from_quaternion(r.x, r.y, r.z, r.w)
+            except TransformException:
+                if self._age(self._start) > self._param('tf_wait_time'):
+                    self._laser_yaw = self._param('laser_yaw_fallback')
+
+    def _on_odom(self, msg: Odometry) -> None:
+        q = msg.pose.pose.orientation
+        self._yaw = yaw_from_quaternion(q.x, q.y, q.z, q.w)
+        x, y = msg.pose.pose.position.x, msg.pose.pose.position.y
+        if self._last_xy is not None:
+            dx, dy = x - self._last_xy[0], y - self._last_xy[1]
+            self._odometer += math.hypot(dx, dy)
+            forward = dx * math.cos(self._yaw) + dy * math.sin(self._yaw)
+            if forward > 0.0:
+                self._forward += forward
+        self._last_xy = (x, y)
+
+    # ------------------------------------------------------------ main loop
+    def _front(self) -> FrontObstacleReport:
+        p = self._param
+        scan = self._scan
+        if scan is None or self._laser_yaw is None or self._age(self._scan_time) > \
+                p('scan_timeout'):
+            return FrontObstacleReport(math.inf, math.inf, p('escape_distance'),
+                                       p('symmetry_tolerance'))
+        return analyze_front(scan.ranges, scan.angle_min, scan.angle_increment,
+                             scan.range_min, scan.range_max, self._laser_yaw,
+                             p('robot_radius'), math.radians(p('front_half_angle_deg')),
+                             p('escape_distance'), p('symmetry_tolerance'))
+
+    def _step(self) -> None:
+        nav = self._nav if self._age(self._nav_time) < self._param('nav_timeout') else None
+        teleop = self._teleop if self._age(self._teleop_time) < \
+            self._param('teleop_timeout') else None
+        snapshot = SafetySnapshot(
+            bumper_pressed=self._bumped, teleop_command=teleop, front=self._front(),
+            yaw=self._yaw, forward_odometer=self._forward, nav_command=nav,
+            bump_count=self._bump_count, odometer=self._odometer)
+        name, command = self._arbiter.arbitrate(snapshot)
+        if name == 'none':
+            if self._last_name != 'none':
+                self._publish(STOP)  # one stop, then stay quiet
+        else:
+            self._publish(command)
+        if name != self._last_name:
+            self.get_logger().info(f'Safety layer: {name}')
+            self._last_name = name
+        self._behavior_pub.publish(String(data=name))
+
+    def _publish(self, command: MotionCommand) -> None:
+        if self._param('cmd_vel_stamped'):
+            msg = TwistStamped()
+            msg.header.stamp = self.get_clock().now().to_msg()
+            msg.header.frame_id = self._param('base_frame')
+            twist = msg.twist
+        else:
+            msg = Twist()
+            twist = msg
+        twist.linear.x = float(command.linear)
+        twist.angular.z = float(command.angular)
+        self._cmd_pub.publish(msg)
+
+
+def main(args=None):
+    """Entry point for ``ros2 run tour_guide_tb4 safety_layer``."""
+    rclpy.init(args=args)
+    node = SafetyLayer()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if rclpy.ok():
+            node._publish(STOP)
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

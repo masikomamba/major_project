@@ -1,0 +1,106 @@
+# Tour stops for REPF B4. Poses are in the map frame (meters, radians), and
+# each pose is where the robot parks, facing the exhibit.
+#
+#   priority        how much we want to show it (higher = keep it longer)
+#   required        never dropped, even when time is short
+#   first           always the first stop of a tour (only one stop can be)
+#   text            long script, said when we are on time
+#   short_text      short script, used when the tour is running late
+#   talk_time       seconds for the long script (default: estimated from text)
+#   short_talk_time seconds for the short script (default: estimated)
+#   tag_id          AprilTag (tag36h11) on the exhibit's stand, checked on arrival
+
+# Where the robot goes at the end, 0.6 m in front of the dock and facing it.
+# From here the Create 3's own dock action drives it the rest of the way.
+home: {x: 8.85, y: 1.0, yaw: 0.0}
+
+# Robot pose while docked (same as robot_spawn in b4_layout.yaml).
+dock: {x: 9.45, y: 1.0, yaw: 0.0}
+
+stops:
+  welcome:
+    title: Welcome
+    x: 8.2
+    y: 1.95
+    yaw: 1.5708
+    priority: 10
+    required: true
+    first: true
+    tag_id: 0
+    text: >
+      Hi, and welcome to REPF B4, the robotics lab for CS 4023. I'm a TurtleBot 4 and
+      I'll be your guide today. I planned this tour around the time you have, so if
+      something is in my way I'll skip it and keep going. Please follow me.
+    short_text: >
+      Welcome to REPF B4, the robotics lab. I'm your TurtleBot tour guide. Please
+      follow me.
+
+  turtlebot_fleet:
+    title: TurtleBot fleet
+    x: 5.0
+    y: 1.95
+    yaw: -1.5708
+    priority: 7
+    tag_id: 1
+    text: >
+      This table is where the class TurtleBots live. Each one has a lidar on top, a
+      depth camera on the front, a bumper, and cliff sensors underneath. Students
+      write ROS 2 code on a laptop and send it to the robot over Wi-Fi.
+    short_text: >
+      These are the class TurtleBots. Each has a lidar, a camera and a bumper.
+
+  poster_boards:
+    title: Project posters
+    x: 5.75
+    y: 4.8
+    yaw: 0.0
+    priority: 5
+    tag_id: 2
+    text: >
+      These posters show past student projects, like robots that wander and map a
+      room, robots that follow a wall, and robots that find their way through a
+      maze. Our earlier projects were reactive robots like these.
+    short_text: >
+      These posters show past student robot projects.
+
+  lab_corner:
+    title: Lab corner
+    x: 8.05
+    y: 5.9
+    yaw: 0.0
+    priority: 4
+    tag_id: 3
+    text: >
+      This corner is where robots get charged and fixed. You can see spare
+      batteries, wheels and a few robots that are waiting for repairs. Robots break
+      a lot, so this is a busy spot. Please do not touch the batteries.
+    short_text: >
+      This corner is where robots get charged and repaired.
+
+  workbench:
+    title: Workbench
+    x: 1.95
+    y: 3.5
+    yaw: 3.1416
+    priority: 3
+    tag_id: 4
+    text: >
+      This is the workbench. Students use it to build parts, solder wires, and test
+      sensors before they put them on a robot. It is also where we tuned our own
+      robot before running it in this room.
+    short_text: >
+      This is the workbench, where students build and test parts.
+
+  project_showcase:
+    title: Project showcase
+    x: 3.0
+    y: 5.5
+    yaw: 1.5708
+    priority: 6
+    tag_id: 5
+    text: >
+      This board is about our project. I use a map of this room to plan the shortest
+      tour that fits your time, and if a stop is blocked I skip it and replan. Under
+      that, my reactive behaviors stop me if I bump into anything.
+    short_text: >
+      This board is about how I plan your tour around your time.

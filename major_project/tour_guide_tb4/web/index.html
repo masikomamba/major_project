@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tour Guide TurtleBot</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; margin: 0;
+         background: #f4f4f2; color: #1d1d1b; }
+  main { max-width: 560px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #666; margin: 0 0 18px; font-size: 14px; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 16px;
+          margin-bottom: 14px; }
+  label { font-size: 14px; color: #444; }
+  select, input { font-size: 18px; padding: 6px 8px; margin: 6px 0 12px; width: 100%;
+                  box-sizing: border-box; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  button { font-size: 20px; padding: 16px; border: 0; border-radius: 10px; color: #fff;
+           cursor: pointer; width: 100%; }
+  button:active { transform: scale(0.98); }
+  .start { background: #2f7d32; margin-bottom: 10px; }
+  .pause { background: #b7791f; }
+  .resume { background: #2b6cb0; }
+  .skip { background: #6b46c1; }
+  .end { background: #c53030; }
+  #state { font-size: 20px; font-weight: 600; }
+  #detail, #reply { font-size: 14px; color: #444; margin-top: 6px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tour Guide TurtleBot</h1>
+  <p class="sub">Each button publishes to <code>/tour/command</code>.</p>
+
+  <div class="card">
+    <label for="minutes">How much time do you have?</label>
+    <select id="minutes">
+      <option value="">No limit (full tour)</option>
+      <option value="60">1 minute</option>
+      <option value="120">2 minutes</option>
+      <option value="180">3 minutes</option>
+      <option value="300" selected>5 minutes</option>
+      <option value="600">10 minutes</option>
+    </select>
+    <button class="start" onclick="start()">Start tour</button>
+    <div class="row">
+      <button class="pause" onclick="send('pause')">Pause</button>
+      <button class="resume" onclick="send('resume')">Resume</button>
+      <button class="skip" onclick="send('skip')">Skip stop</button>
+      <button class="end" onclick="send('end')">End tour</button>
+    </div>
+    <div id="reply"></div>
+  </div>
+
+  <div class="card">
+    <div id="state">Connecting...</div>
+    <div id="detail"></div>
+  </div>
+</main>
+<script>
+async function send(text) {
+  const reply = document.getElementById('reply');
+  try {
+    const res = await fetch('/command', { method: 'POST', body: text });
+    reply.textContent = await res.text();
+  } catch (e) {
+    reply.textContent = 'Could not reach the robot laptop.';
+  }
+  refresh();
+}
+function start() {
+  const minutes = document.getElementById('minutes').value;
+  send(minutes ? `start all ${minutes}` : 'start all');
+}
+function fmt(seconds) {
+  if (seconds === null || seconds === undefined) return '-';
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+async function refresh() {
+  try {
+    const s = await (await fetch('/status')).json();
+    const state = s.state ? s.state.replace(/_/g, ' ') : 'waiting for the tour controller';
+    document.getElementById('state').textContent =
+      state + (s.current ? ` - ${s.current.replace(/_/g, ' ')}` : '');
+    const lines = [];
+    if (s.navigation_wait) lines.push(s.navigation_wait);
+    if (s.state && s.state !== 'idle') {
+      lines.push(`Elapsed ${fmt(s.elapsed)}` + (s.time_limit ? `, ${fmt(s.time_left)} left` : ''));
+      lines.push(`Up next: ${s.remaining.slice(1).join(', ') || 'heading home after this'}`);
+      if (s.visited.length) lines.push(`Visited: ${s.visited.join(', ')}`);
+      if (s.skipped.length) lines.push(`Skipped: ${s.skipped.join(', ')}`);
+    } else if (s.last_result) {
+      lines.push(s.last_result);
+    }
+    if (s.last_event) lines.push(`Last: ${s.last_event}`);
+    document.getElementById('detail').textContent = lines.join('\n');
+  } catch (e) {
+    document.getElementById('state').textContent = 'Not connected';
+  }
+}
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

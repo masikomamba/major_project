@@ -1,0 +1,265 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Tour Guide TurtleBot: Code Documentation</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .states td:first-child, .params td:first-child { white-space: nowrap; font-family: Menlo, Consolas, monospace; font-size: 9pt; }
+  .two { display: flex; gap: 10pt; }
+  .two figure { flex: 1; margin: 6pt 0; }
+  .two figure img { width: 100%; }
+  pre.diagram { white-space: pre; font-size: 7.4pt; margin-left: 4pt; }
+  h2 { break-after: avoid; }
+</style></head><body>
+<h1>Tour Guide TurtleBot: Code Documentation</h1>
+<p class="sub">CS 4023/5023 Intro to Intelligent Robotics, Major Project</p>
+<p class="authors">Jayce Easter and Masiko Mamba</p>
+
+<h2>Overview</h2>
+<p>Our robot is a tour guide for the TurtleBot 4 in REPF B4. A visitor says (or an operator types)
+how much time they have. The robot picks which stops fit, finds the shortest order to visit them,
+undocks, drives to each stop and talks about it, then goes home and docks. If a stop is blocked it
+tries once more, skips it, and replans the rest of the tour with the time that's left.</p>
+<p>All of this is in a new ROS 2 Jazzy package, <code>tour_guide_tb4</code>, which sits next to our
+Project 1/2 package <code>reactive_tb4</code> and imports its behaviors. This document goes through
+the code: how it is split up, what each part does, and how we tested it. The project report
+(<code>Tour_Guide_TurtleBot_Project_Report.pdf</code>) explains the plan behind it.</p>
+
+<h2>1. The three layers</h2>
+<p>Projects 1 and 2 were purely reactive: the robot only reacted to what was in front of it. This
+project is hybrid. A planner on top looks at the whole map and plans ahead, and the reactive
+behaviors are still there underneath to keep the robot safe.</p>
+<table>
+<thead><tr><th>Layer</th><th>Job</th><th>Code</th></tr></thead>
+<tr><td>Top: tour planner (deliberative)</td><td>Which stops fit the time limit, the shortest order, long or short scripts. Runs before the tour, after every stop, and whenever a stop fails.</td><td><code>planner.py</code>, <code>tsp.py</code>, <code>grid_map.py</code></td></tr>
+<tr><td>Middle: tour controller</td><td>State machine that sends Nav2 one goal at a time, presents each stop, and handles operator commands.</td><td><code>tour_logic.py</code> (no ROS), <code>tour_controller.py</code> (ROS node)</td></tr>
+<tr><td>Bottom: Nav2 + safety layer (reactive)</td><td>Nav2 drives and avoids people and chairs. Our Project 1 behaviors sit between Nav2 and the wheels: stop and back up on a bump, hand control to a held key.</td><td><code>config/nav2.yaml</code>, <code>safety.py</code>, <code>safety_layer.py</code></td></tr>
+</table>
+<p>How the pieces talk to each other:</p>
+<pre class="diagram">voice_command / web_panel / you --"start all 300"--> /tour/command
+                                                      |
+tour_controller:  TourPlanner  -->  TourController (state machine)
+                                      |  navigate_to_pose, spin (Nav2)    undock, dock (Create 3)
+                                      v
+Nav2: planner -> controller -> velocity smoother -> collision monitor --> nav_cmd_vel
+                                                                           |
+safety_layer: HaltOnBump > KeyboardTeleop > BackUpAfterBump > Escape > Nav2 --> cmd_vel --> robot
+               (bumper)    (keyboard/cmd_vel)                                |
+                                                    safety/active_behavior --+--> tour_controller</pre>
+<p>We kept the same rule as Project 1: anything that can be written without ROS is. The planner,
+the state machine, the safety arbiter, the voice parser, the follower check and the world/map
+generator are plain Python. The ROS nodes are thin wrappers around them. That's why almost all of the
+project can be unit tested on a laptop with no robot and no simulator.</p>
+
+<h2>2. What we reused from Projects 1 and 2</h2>
+<table>
+<thead><tr><th>From</th><th>How we use it now</th></tr></thead>
+<tr><td>P1 <code>HaltOnBump</code></td><td>Safety layer priority 1. Imported straight from <code>reactive_tb4.behaviors</code>.</td></tr>
+<tr><td>P1 <code>KeyboardTeleop</code></td><td>Safety layer priority 2. Holding a key takes over from the tour; letting go hands control back, with the same 0.75 s timeout as Project 1.</td></tr>
+<tr><td>P1 <code>EscapeSymmetric</code></td><td>Safety layer priority 4, wrapped in <code>EscapeWhileNavigating</code> so it can only start while Nav2 is driving. We lowered the trigger distance from 1 ft to 10 cm, since Nav2 normally keeps the robot away from walls and the escape should only fire when it's really stuck.</td></tr>
+<tr><td>P1 <code>PriorityArbiter</code></td><td>Runs the safety layer unchanged. The same "higher priority always wins" idea is used in the tour controller: pause, skip and end always beat the plan.</td></tr>
+<tr><td>P1 <code>analyze_front</code>, <code>yaw_from_quaternion</code>, lidar TF lookup</td><td>Front obstacle check for the escape, and the follower check uses the same lidar-angle handling (the TB4 lidar is mounted rotated 90 degrees).</td></tr>
+<tr><td>P1 world launch file</td><td><code>b4_sim.launch.py</code> is the same idea as <code>room_hall_sim.launch.py</code>: set <code>GZ_SIM_RESOURCE_PATH</code> ourselves so Gazebo can find our own world.</td></tr>
+<tr><td>P2 <code>use_sim_time</code> follows <code>sim</code></td><td>Same fix in <code>tour_guide.launch.py</code>, so one switch (<code>sim:=false</code>) sets up the real robot.</td></tr>
+<tr><td>P1 occupancy mapper</td><td>Replaced. The planner needs a fixed map to measure distances on, so we use a saved map with AMCL localization (and SLAM Toolbox to make the real one).</td></tr>
+</table>
+
+<h2>3. The tour planner (<code>planner.py</code>, <code>tsp.py</code>, <code>grid_map.py</code>)</h2>
+<p><b class="lead">Measuring real distances.</b> <code>GridMap.from_yaml</code> loads a Nav2 map
+(<code>.yaml</code> + <code>.pgm</code>). Walls, furniture and unknown space are all "blocked".
+<code>inflated(0.22)</code> grows every obstacle by the robot's radius plus a little margin (a
+brushfire pass that tracks the nearest obstacle cell, so corners grow round). Then the grid is
+coarsened to 10 cm cells to keep things fast, and <code>dijkstra()</code> runs once from home and
+once from every stop. Each run gives the driving distance from that stop to every cell on the map,
+going around obstacles instead of through them. Diagonal moves can't squeeze between two blocked
+cells. If a stop is inside the grown area (too close to its exhibit), it is snapped to the nearest
+free cell.</p>
+<p>Because we keep the whole distance field for every stop, the distance from <i>any</i> pose to a
+stop is a single lookup. That's what makes replanning from the robot's current position cheap.
+Travel time for a leg is <code>distance / speed + turn_overhead</code> (0.2 m/s and 5 s by default).</p>
+<p><b class="lead">Finding the best order.</b> With travel times between every pair, the order is a
+small traveling salesman problem: start at home (or at the welcome stop, which is marked
+<code>first</code>), visit every stop once, and end at home. For 12 stops or fewer
+<code>held_karp()</code> solves it exactly. The best way to end at stop <i>j</i> after visiting a set
+<i>S</i> is the best way to end at some other stop <i>i</i> in <i>S</i>, plus the trip from <i>i</i>
+to <i>j</i>:</p>
+<pre>C(S, j) = min over i in S, i != j of [ C(S - {j}, i) + d(i, j) ]</pre>
+<p>That's about 2<sup>n</sup>&middot;n<sup>2</sup> steps, which is instant for 6 to 12 stops. Past 12
+stops, <code>best_order()</code> uses nearest neighbor and then <code>two_opt()</code>, which keeps
+reversing chunks of the route while that makes it shorter.</p>
+<p><b class="lead">Fitting the time limit.</b> <code>TourPlanner.plan(stop_names, time_limit,
+start_pose)</code> adds up driving and talking (including the drive home). If it's over the limit:</p>
+<ol>
+<li>Switch stops to their short scripts, least important first, until it fits.</li>
+<li>If everything is short and it still doesn't fit, drop the stop with the lowest priority per
+second saved, re-solve the order, and repeat. Required stops are never dropped; if only required
+stops are left and it's still too long, the plan is marked <code>over_budget</code>.</li>
+<li>Give long scripts back to the most important stops if there's room again.</li>
+</ol>
+<p>On our sim map the full tour is 263 s (4.4 minutes): 144 s of driving and 119 s of talking. With
+150 s it keeps 4 stops, drops the lab corner and the workbench, and uses short scripts at three
+stops:</p>
+<div class="two">
+<figure><img src="fig_route_full.png"><figcaption>Figure 1. Full tour, no limit: 6 stops, 4.4 min.
+Black: walls, boards, tables. Gray: grown by the robot radius. Orange: home.</figcaption></figure>
+<figure><img src="fig_route_150.png"><figcaption>Figure 2. 150 s limit: 4 stops, 2.5 min. Red stops
+were dropped.</figcaption></figure>
+</div>
+<p>These pictures come from <code>plan_tour</code>, which plans and draws a tour without the robot
+(<code>ros2 run tour_guide_tb4 plan_tour --limit 150 --png route.png</code>).</p>
+
+<h2>4. The tour controller (<code>tour_logic.py</code>, <code>tour_controller.py</code>)</h2>
+<p><code>TourController</code> is a state machine. It talks to the robot only through the
+<code>TourRobot</code> interface (navigate, dock, undock, spin, say, pose, tag visible, follower
+distance, override active). The ROS node implements that interface with real actions; the tests
+implement it with a fake robot. <code>step()</code> is called 5 times a second.</p>
+<table class="states">
+<thead><tr><th>State</th><th>What happens</th></tr></thead>
+<tr><td>idle</td><td>Waiting for <code>start</code>. <code>plan</code> previews a plan without moving.</td></tr>
+<tr><td>undocking</td><td>Create 3 <code>undock</code> action. While it runs, the robot announces the plan ("Got it, a 5 minute tour with 4 stops.").</td></tr>
+<tr><td>navigating</td><td>Nav2 <code>navigate_to_pose</code> to the next stop. Timeout = 2 &times; expected leg time + 20 s. The leg clock stops while the safety layer or a human has the wheels. On a failure or timeout it tries once more, then skips the stop and replans.</td></tr>
+<tr><td>checking_tag</td><td>(<code>tags:=true</code>) Look for the stop's AprilTag for 2 s. If it's not there, turn 45 degrees with Nav2's <code>spin</code> and look again, up to a full turn. Still nothing: ask AMCL for a fresh update, drive to the stop again, and check once more. Then present anyway (or skip, if <code>skip_if_tag_missing</code>).</td></tr>
+<tr><td>presenting</td><td>Say the stop's script. If the long script would push the tour past the time limit, use the short one.</td></tr>
+<tr><td>checking_follower</td><td>(<code>follower:=true</code>) Before leaving, look behind for a person. If nobody is there, say "Please follow me" every 6 s, for up to 20 s.</td></tr>
+<tr><td>returning, docking</td><td>Say goodbye, drive home (one retry), then Create 3 <code>dock</code>.</td></tr>
+<tr><td>paused</td><td>Driving, talking or turning is stopped. <code>resume</code> sends the goal again (and replans, since the pause used up time) or repeats the script.</td></tr>
+</table>
+<p>After every presentation the controller re-runs the planner with the robot's current pose and the
+real time left. So slow driving or a long pause makes it drop or shorten stops later instead of going
+over the visitor's time.</p>
+<p><b class="lead">Commands.</b> <code>commands.py</code> parses what's typed on
+<code>/tour/command</code>: <code>start</code>, <code>start all 180</code>, <code>start 5m</code>,
+<code>start welcome,lab_corner 180</code>, <code>plan ...</code>, <code>pause</code>,
+<code>resume</code>, <code>skip</code>, <code>end</code>, <code>status</code>. There are also
+<code>std_srvs/Trigger</code> services <code>/tour/start</code>, <code>/tour/pause</code>,
+<code>/tour/resume</code>, <code>/tour/skip</code> and <code>/tour/end</code>. The node publishes
+<code>/tour/status</code> (JSON, twice a second), <code>/tour/reply</code>, <code>/tour/speech</code>,
+<code>/tour/speaking</code> and <code>/tour/markers</code> (stops and the planned route for RViz).</p>
+<p><b class="lead">Talking.</b> The TurtleBot 4 doesn't have a real speaker, so <code>speaker.py</code>
+runs <code>espeak -s 130</code> on the laptop. If espeak isn't installed it still waits as long as the
+words would take, so the tour timing is the same in a quiet simulator. The planner's talk times come
+from the same estimate (130 words a minute).</p>
+<p><b class="lead">Start and finish.</b> The node tells AMCL the robot is on the dock
+(<code>/initialpose</code>, pose from <code>stops.yaml</code>) when it starts. The tour ends at the
+<code>home</code> pose, 0.6 m in front of the dock, and the Create 3's own dock action drives the rest
+of the way.</p>
+
+<h2>5. The safety layer (<code>safety.py</code>, <code>safety_layer.py</code>)</h2>
+<p>In <code>nav2.yaml</code> we changed the collision monitor's output from <code>cmd_vel</code> to
+<code>nav_cmd_vel</code>. The safety layer reads that, plus the bumper, lidar, odometry and keyboard,
+and is the only node that publishes <code>cmd_vel</code>. It runs the Project 1 arbiter at 20 Hz with
+these behaviors, highest priority first:</p>
+<ol>
+<li><code>HaltOnBump</code> (Project 1): stop while the bumper is pressed.</li>
+<li><code>KeyboardTeleop</code> (Project 1): a held key wins.</li>
+<li><code>BackUpAfterBump</code> (new): after the bumper lets go, back up 15 cm. It's a fixed action
+pattern, so it finishes unless a new bump or a key press takes over. It notices bumps from a counter
+in the sensor snapshot, because <code>HaltOnBump</code> is above it and stops it from running while
+the bumper is still pressed.</li>
+<li><code>EscapeWhileNavigating</code> (Project 1's <code>EscapeSymmetric</code>): turn about 180
+degrees if it's boxed in within 10 cm, but only while Nav2 is driving. A visitor standing close while
+the robot is presenting shouldn't make it spin around.</li>
+<li><code>NavPassThrough</code> (new): pass Nav2's command through while it is fresh.</li>
+</ol>
+<p><code>SafetySnapshot</code> is a subclass of Project 1's <code>SensorSnapshot</code> with three extra
+fields (Nav2's command, the bump counter, total distance driven), so the old behaviors work on it
+without any changes. When nothing wants control, the node sends one stop and then stays quiet, so it
+never fights the Create 3's dock and undock actions. It publishes the winner on
+<code>safety/active_behavior</code>, which is how the tour controller knows to pause its leg timer.
+So if the bumper hits something mid-tour, the robot stops and backs up before the planner even knows
+anything happened.</p>
+
+<h2>6. The additions from our report</h2>
+<div class="change">
+<p class="label">Voice: tell the robot how much time you have (<code>voice_command.py</code>, <code>speech_parse.py</code>)</p>
+<p>Uses the laptop's microphone (or a USB mic plugged into it), so the TurtleBot's hardware doesn't
+change. Vosk does offline speech recognition, which matters because the lab Wi-Fi can be spotty. We
+give Vosk a small word list (numbers, "minutes", "seconds", "start", "pause", "skip", "stop" and a few
+fillers), which makes it a lot more accurate. <code>parse_utterance()</code> turns the words into a
+command: "I have five minutes" becomes <code>start all 300</code>, and it also understands "ninety
+seconds", "a minute and a half", "two and a half minutes", "pause", "skip this one", "go on" and "end
+the tour". The node publishes to <code>/tour/command</code>, so the tour controller didn't have to
+change, and the controller's announcement is the spoken confirmation. If it didn't understand, it
+asks "Sorry, I didn't catch that. How many minutes do you have?". It ignores the mic while the robot
+is talking (<code>/tour/speaking</code>) so it doesn't hear itself. To test with recorded clips:
+<code>audio_file:=clip.wav</code> for one clip, or <code>voice_eval labels.csv</code> to score a whole
+folder.</p>
+</div>
+<div class="change">
+<p class="label">AprilTag check at each stop</p>
+<p>Each stop in <code>stops.yaml</code> has a <code>tag_id</code>. With <code>tags:=true</code> the
+launch file starts <code>apriltag_ros</code> on the OAK-D's RGB stream (tag36h11, 10 cm,
+<code>config/apriltag.yaml</code>) and the controller does the search described in the
+<code>checking_tag</code> state above. The tags go on stands, so nothing gets stuck to the room.</p>
+</div>
+<div class="change">
+<p class="label">Checking that the visitor is still following (<code>follower.py</code>)</p>
+<p><code>nearest_follower()</code> takes the lidar points within &plusmn;50 degrees of straight back and
+within 2 m, splits them into clusters where the range jumps, and keeps clusters between 5 cm and 90 cm
+wide (a leg up to a person). Walls behind the robot are wider than that, so they don't count.</p>
+</div>
+<div class="change">
+<p class="label">Short and long scripts, and replanning at every stop</p>
+<p>Every stop has <code>text</code> and <code>short_text</code>. The planner uses short scripts before
+it drops stops, and the controller switches to the short one at a stop if it's running late. The
+controller replans after every stop, not just when something fails.</p>
+</div>
+<div class="change">
+<p class="label">Smarter speed estimate (<code>speed_log.py</code>)</p>
+<p>Every finished leg is added to <code>~/.ros/tour_guide_legs.csv</code> (from, to, planned distance,
+planned time, real time, sim or real). <code>leg_stats</code> prints a summary and the measured
+average speed. With <code>use_logged_speed: true</code> the planner uses that average (from the same
+source, sim or real) instead of our 0.2 m/s guess.</p>
+</div>
+<div class="change">
+<p class="label">A simple button page (<code>web_panel.py</code>, <code>web/index.html</code>)</p>
+<p>With <code>web:=true</code>, the laptop serves a page on port 8080 with a time picker and Start,
+Pause, Resume, Skip and End buttons. Each button publishes to <code>/tour/command</code>, and the
+page shows <code>/tour/status</code> once a second. It only uses Python's built-in web server.</p>
+</div>
+<div class="change">
+<p class="label">A real map of B4 (<code>slam_mapping.launch.py</code>, <code>config/slam.yaml</code>)</p>
+<p>Runs SLAM Toolbox so we can drive the real robot around B4 and save the map. Then we measure the
+dock and exhibit positions in RViz, update <code>stops.yaml</code>, and pass the map with
+<code>map:=</code>. The planner reads whatever map Nav2 uses, so nothing else changes.</p>
+</div>
+
+<h2>7. Sim world and map (<code>layout.py</code>, <code>config/b4_layout.yaml</code>)</h2>
+<p>We describe the room once: a 10 m &times; 7 m room, four cardboard boards, four tables, and where the
+dock is. <code>python3 -m tour_guide_tb4.layout</code> writes both <code>worlds/repf_b4.sdf</code>
+and <code>maps/repf_b4.pgm</code>/<code>.yaml</code> from those numbers, so the Gazebo world and the
+Nav2 map always line up. Tables are solid boxes in the sim so the lidar sees the same shape that's on
+the map. The dock is map-only, because the TurtleBot 4 spawn launch adds the real dock model. The
+map uses <code>free_thresh: 0.196</code> so unknown space (gray 205) stays unknown when Nav2 loads
+it (with 0.25 it would load as free). This layout is our best guess of the room; the real SLAM map
+replaces it on the robot.</p>
+
+<h2>8. Launch files and settings</h2>
+<table class="params">
+<thead><tr><th>File</th><th>What it does</th></tr></thead>
+<tr><td>tour_guide.launch.py</td><td>Everything. Arguments: <code>sim</code> (true), <code>map</code>, <code>stops</code>, <code>namespace</code>, <code>rviz</code>, <code>safety</code> (true), <code>voice</code>, <code>web</code>, <code>tags</code>, <code>follower</code> (all false). Starts Gazebo if <code>sim:=true</code>, Nav2 localization and navigation from <code>nav2_bringup</code> with our <code>nav2.yaml</code>, our nodes and RViz.</td></tr>
+<tr><td>b4_sim.launch.py</td><td>Gazebo with REPF B4, the TurtleBot 4 spawned on its dock at (9.45, 1.0).</td></tr>
+<tr><td>slam_mapping.launch.py</td><td>SLAM Toolbox + RViz (and Gazebo with <code>sim:=true</code> to practice).</td></tr>
+<tr><td>config/tour_params.yaml</td><td>Planner speed and overhead, retries and timeouts, replanning, short scripts, tag and follower settings, speech, safety layer distances, voice and web settings.</td></tr>
+<tr><td>config/nav2.yaml</td><td>AMCL, Regulated Pure Pursuit (0.25 m/s), NavFn, costmaps (radius 0.175 m, inflation 0.45 m), stamped velocities, collision monitor output to <code>nav_cmd_vel</code>. Values to tune on the real robot are marked <code>TUNE</code>.</td></tr>
+<tr><td>config/stops.yaml</td><td>Home, dock, and the six stops with poses, priorities, scripts and tag ids.</td></tr>
+</table>
+
+<h2>9. Testing</h2>
+<p>79 unit tests run with <code>colcon test</code> (or plain <code>pytest</code>), plus the
+<code>ament_flake8</code> and <code>ament_pep257</code> style checks, which also pass. The tour tests
+use <code>FakeRobot</code> in <code>test/conftest.py</code>: it runs on a fake clock, so a whole
+4-minute tour takes a fraction of a second, and it can be told that stops are blocked, that goals hang
+forever, that it drives slower than planned, and what the camera and lidar see.</p>
+<table>
+<thead><tr><th>Area</th><th>What the tests check</th></tr></thead>
+<tr><td>Full tours</td><td>All 6 stops in plan order then dock; welcome always first; a blocked stop is retried once then skipped and replanned; a stop that fails once is still visited; a hanging goal times out; time limits drop low-priority stops but keep welcome; pause and resume mid-drive and mid-talk; skip and end; running late switches to short scripts; slow driving makes the per-stop replan drop stops; tag search, re-localize and present; "Please follow me"; teleop freezes the leg timer; a failed undock ends the tour; commands in the wrong state are refused.</td></tr>
+<tr><td>Planner</td><td>Distances go around obstacles and are symmetric; the full tour is about 4.4 min; Held-Karp matches brute force; 2-opt is never worse than nearest neighbor; short scripts come before dropping; required stops are never dropped; replanning from a pose; unreachable stops are reported; stops inside the grown area are snapped.</td></tr>
+<tr><td>Other</td><td>The committed world and map match the layout file; PGM reading and writing; typed commands; spoken durations and commands; every word we parse is in the Vosk word list; follower check (legs, nobody, wall, too far); safety layer priorities, bump then back up, escape only while navigating; leg log and speed estimate.</td></tr>
+</table>
+
+<h2>10. What's not done yet</h2>
+<p>The ROS nodes and launch files are written but haven't been run in Gazebo or on the robot yet,
+so we expect some fixes on the first full Gazebo run. That's step 1 of our plan. After that: plug in
+and test the safety layer under Nav2 in the sim, make the real SLAM map of B4 and measure the stop
+poses, move to the physical robot using our Project 2 setup, test the voice node with recorded clips
+and then in the noisy lab, tune the speeds and tolerances, and practice the demo in REPF B4.</p>
+</body></html>

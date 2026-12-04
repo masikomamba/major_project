@@ -1,0 +1,61 @@
+"""Check delayed localization and lifecycle responses without driving a robot."""
+
+from unittest.mock import Mock
+
+import pytest
+
+from tour_guide_tb4.commands import Command
+
+
+@pytest.fixture
+def controller_type():
+    pytest.importorskip('rclpy')
+    from tour_guide_tb4.tour_controller import TourGuideNode
+    return TourGuideNode
+
+
+def test_waits_for_tf_and_service_before_startup(controller_type):
+    node = Mock()
+    node.lookup_pose.return_value = None
+    for _ in range(10):
+        controller_type._maybe_start_navigation(node)
+    node._nav_manager.call_async.assert_not_called()
+    node.lookup_pose.return_value = (1, 2, 0)
+    node._nav_manager.service_is_ready.return_value = False
+    controller_type._maybe_start_navigation(node)
+    node._nav_manager.call_async.assert_not_called()
+    node._nav_timer.cancel.assert_not_called()
+    node._nav_manager.service_is_ready.return_value = True
+    controller_type._maybe_start_navigation(node)
+    node._nav_timer.cancel.assert_called_once()
+    request, = node._nav_manager.call_async.call_args.args
+    assert request.command == request.STARTUP
+
+
+@pytest.mark.parametrize('success', [False, True])
+def test_start_requires_successful_activation(controller_type, success):
+    node = Mock()
+    node.tour.handle.return_value = 'Started'
+    future = Mock()
+    future.exception.return_value = None
+    future.result.return_value.success = success
+    controller_type._on_navigation_started(node, future)
+    command = Command('start')
+    reply = controller_type._apply(node, command)
+    if success:
+        node.tour.handle.assert_called_once_with(command)
+        assert reply == 'Started'
+    else:
+        node.tour.handle.assert_not_called()
+        assert 'Nav2 startup failed' in reply
+
+
+def test_seed_respects_existing_pose_and_dock_status(controller_type):
+    node = Mock()
+    controller_type._maybe_set_initial_pose(node)
+    node._pose_timer.cancel.assert_called_once()
+    node._initial_pose_pub.publish.assert_not_called()
+    node.lookup_pose.return_value = None
+    node.robot.is_docked.return_value = None
+    controller_type._maybe_set_initial_pose(node)
+    node._initial_pose_pub.publish.assert_not_called()

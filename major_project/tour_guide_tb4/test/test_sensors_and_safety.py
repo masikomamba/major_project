@@ -1,0 +1,101 @@
+"""Follower check, the safety layer arbiter, and leg-time logging."""
+
+import math
+
+from reactive_tb4.behaviors import MotionCommand
+from reactive_tb4.perception import FrontObstacleReport
+from tour_guide_tb4.follower import nearest_follower
+from tour_guide_tb4.safety import build_safety_arbiter, SafetySnapshot
+from tour_guide_tb4.speed_log import append_leg, estimate_speed, Leg, load_legs
+
+N = 360
+INC = 2.0 * math.pi / N
+
+
+def scan_with(points):
+    """Build a 360-beam scan (laser frame = robot frame) from {angle_deg: range}."""
+    ranges = [math.inf] * N
+    for angle_deg, distance in points.items():
+        ranges[int(round(angle_deg)) % N] = distance
+    return ranges
+
+
+def follower(ranges):
+    return nearest_follower(ranges, 0.0, INC, 0.1, 12.0, 0.0)
+
+
+def test_person_behind_is_seen():
+    # Two legs about 1.2 m straight behind the robot (angle 180 deg).
+    legs = dict.fromkeys((172, 173, 174, 175, 176, 184, 185, 186, 187, 188), 1.2)
+    assert follower(scan_with(legs)) == 1.2
+
+
+def test_nobody_behind():
+    assert follower(scan_with({})) is None
+    # Someone in FRONT does not count.
+    assert follower(scan_with(dict.fromkeys(range(-3, 4), 1.0))) is None
+
+
+def test_wall_behind_is_not_a_person():
+    # A flat wall 1.5 m behind fills the whole rear sector.
+    wall = {a: 1.5 / abs(math.cos(math.radians(a - 180))) for a in range(135, 226)}
+    assert follower(scan_with(wall)) is None
+
+
+def test_person_too_far_away():
+    legs = dict.fromkeys(range(178, 183), 3.0)
+    assert follower(scan_with(legs)) is None
+
+
+def snapshot(**kw):
+    front = kw.pop('front', FrontObstacleReport(math.inf, math.inf, 0.1, 0.05))
+    base = {'bumper_pressed': False, 'teleop_command': None, 'front': front, 'yaw': 0.0,
+            'forward_odometer': 0.0, 'nav_command': None, 'bump_count': 0, 'odometer': 0.0}
+    base.update(kw)
+    return SafetySnapshot(**base)
+
+
+def test_safety_layer_priorities():
+    arbiter = build_safety_arbiter()
+    nav = MotionCommand(0.2, 0.1)
+    assert arbiter.arbitrate(snapshot())[0] == 'none'
+    assert arbiter.arbitrate(snapshot(nav_command=nav)) == ('nav', nav)
+    key = MotionCommand(0.0, 0.5)
+    assert arbiter.arbitrate(snapshot(nav_command=nav, teleop_command=key)) == ('teleop', key)
+    assert arbiter.arbitrate(snapshot(nav_command=nav, teleop_command=key,
+                                      bumper_pressed=True, bump_count=1))[0] == 'halt'
+
+
+def test_bump_then_back_up_then_hand_back_to_nav():
+    arbiter = build_safety_arbiter(backup_distance=0.15)
+    nav = MotionCommand(0.2, 0.0)
+    assert arbiter.arbitrate(snapshot(nav_command=nav, bumper_pressed=True,
+                                      bump_count=1))[0] == 'halt'
+    name, command = arbiter.arbitrate(snapshot(nav_command=nav, bump_count=1, odometer=0.0))
+    assert name == 'backup' and command.linear < 0.0
+    assert arbiter.arbitrate(snapshot(nav_command=nav, bump_count=1,
+                                      odometer=0.10))[0] == 'backup'
+    assert arbiter.arbitrate(snapshot(nav_command=nav, bump_count=1,
+                                      odometer=0.16))[0] == 'nav'
+
+
+def test_escape_only_while_navigating():
+    boxed_in = FrontObstacleReport(0.05, 0.06, 0.1, 0.05)
+    arbiter = build_safety_arbiter()
+    # Presenting (Nav2 quiet) with a visitor right in front: do nothing.
+    assert arbiter.arbitrate(snapshot(front=boxed_in))[0] == 'none'
+    # Driving into a dead end: Project 1's escape turn takes over.
+    name, command = arbiter.arbitrate(snapshot(front=boxed_in,
+                                               nav_command=MotionCommand(0.2, 0.0)))
+    assert name == 'escape' and command.angular != 0.0
+
+
+def test_leg_log_and_speed_estimate(tmp_path):
+    path = str(tmp_path / 'legs.csv')
+    for i in range(6):
+        append_leg(path, Leg(float(i), 'sim', 'a', 'b', 3.0, 20.0, 3.0 / 0.15 + 5.0))
+    append_leg(path, Leg(9.0, 'real', 'a', 'b', 3.0, 20.0, 40.0))
+    legs = load_legs(path, 'sim')
+    assert len(legs) == 6
+    assert abs(estimate_speed(legs, turn_overhead=5.0) - 0.15) < 1e-6
+    assert estimate_speed(load_legs(path, 'real'), turn_overhead=5.0) is None

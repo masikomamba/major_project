@@ -1,0 +1,16 @@
+# apriltag_ros settings for the stop check. One tag36h11 tag per exhibit stand;
+# the tag ids are the tag_id fields in stops.yaml. Print tags 10 cm wide.
+/**/apriltag:
+  ros__parameters:
+    image_transport: raw
+    family: 36h11
+    size: 0.10                 # m, black border edge to edge
+    max_hamming: 0
+    detector:
+      threads: 2
+      decimate: 2.0
+      blur: 0.0
+      refine: true
+      sharpening: 0.25
+      debug: false
+    pose_estimation_method: pnp

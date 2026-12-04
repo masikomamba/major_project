@@ -1,0 +1,253 @@
+# Tour Guide TurtleBot: CS 4023/5023 Major Project -- Jayce Easter, Masiko Mamba
+
+A tour guide for the OU TurtleBot 4 that plans the tour for you. You tell it how much time you
+have, and it picks which stops to show, finds the shortest order to visit them, and leads you
+around REPF B4. If something blocks a stop, it skips it and replans the rest of the tour on the fly.
+
+This folder started as a copy of our Project 2 folder. The `reactive_tb4` package (Projects 1 and 2)
+is still here and still runs on its own. The new package, `tour_guide_tb4`, builds on top of it.
+Our write-up is in [docs/major_project/Tour_Guide_TurtleBot_Project_Report.pdf](docs/major_project/Tour_Guide_TurtleBot_Project_Report.pdf)
+and the code is explained in [docs/major_project/Tour_Guide_Code_Documentation.pdf](docs/major_project/Tour_Guide_Code_Documentation.pdf).
+
+## How it works: a hybrid robot with three layers
+
+| Layer | What it does | Where |
+|---|---|---|
+| Top: tour planner (deliberative) | Picks the stops that fit the time limit, the shortest order (Held-Karp), and long or short scripts | `planner.py`, `tsp.py`, `grid_map.py` |
+| Middle: tour controller | State machine: undock, drive to each stop, check the AprilTag, present, check the visitor is following, go home, dock | `tour_logic.py`, `tour_controller.py` |
+| Bottom: Nav2 + Project 1 safety layer (reactive) | Nav2 drives and dodges people and chairs; our Project 1 behaviors stop and back up on a bump and let a held key take over | `safety.py`, `safety_layer.py`, `config/nav2.yaml` |
+
+How the planner keeps the tour smooth:
+
+1. **Measure real distances.** Grow the walls and furniture by the robot's radius, then run Dijkstra
+   from every stop. Distance / 0.2 m/s + 5 s per leg for turning = travel time.
+2. **Find the best order.** Exact Held-Karp for 12 stops or fewer, nearest neighbor + 2-opt above that.
+3. **Fit the time limit.** Switch the least important stops to their short scripts first. If it still
+   doesn't fit, drop the stop with the lowest priority per second saved and re-solve. Required stops
+   (the welcome stop) are never dropped.
+4. **Recover from problems.** Each leg has a timeout from its expected time. A failed or timed-out stop
+   gets one more try, then it is skipped and the rest is replanned with only the time that's left.
+5. **Replan at every stop**, not just on failure, and **switch to the short script** at a stop if the
+   tour is running late.
+
+On our sim map the full 6-stop tour plans to about 4.4 minutes:
+
+```
+$ ros2 run tour_guide_tb4 plan_tour
+6 stops, 4.4 min: welcome -> turtlebot_fleet -> workbench -> project_showcase -> poster_boards -> lab_corner
+$ ros2 run tour_guide_tb4 plan_tour --limit 150 --png route.png
+4 stops, 2.5 min: welcome -> poster_boards (short) -> project_showcase (short) -> turtlebot_fleet (short) | dropped lab_corner, workbench
+```
+
+## What we reuse from Projects 1 and 2
+
+| From | Reused as |
+|---|---|
+| P1 `HaltOnBump` | Safety layer priority 1: stop while the bumper is pressed |
+| P1 `KeyboardTeleop` | Safety layer priority 2: hold a key to take over from the tour, let go to hand it back |
+| P1 `EscapeSymmetric` | Safety layer priority 4: turn around if boxed in (only while Nav2 is driving) |
+| P1 `PriorityArbiter` | Runs the safety layer. The same "higher priority always wins" idea is why operator commands (pause, skip, end) always beat the plan |
+| P1 `perception.analyze_front` | Front obstacle check for the escape behavior |
+| P1 Gazebo world + launch (GZ_IP / world path fix, RViz) | `b4_sim.launch.py` loads our own REPF B4 world the same way |
+| P2 `use_sim_time` follows `sim` | Same switch in `tour_guide.launch.py`, so `sim:=false` runs on the real robot |
+| P1 occupancy mapper | **Replaced**: the planner needs a fixed map, so we use a saved map with AMCL |
+
+## Layout
+
+```
+reactive_tb4/                     Projects 1 and 2 (unchanged except trailing whitespace in the launch file)
+tour_guide_tb4/
+  config/b4_layout.yaml           REPF B4 walls, boards, tables, dock -> makes the world AND the map
+  config/stops.yaml               stops: pose, priority, required, long/short script, AprilTag id
+  config/tour_params.yaml         our nodes' settings
+  config/nav2.yaml                Nav2 (AMCL, Regulated Pure Pursuit, costmaps); output -> nav_cmd_vel
+  config/slam.yaml                SLAM Toolbox, for making the real B4 map
+  config/apriltag.yaml            apriltag_ros (tag36h11, 10 cm)
+  launch/tour_guide.launch.py     everything: sim or real robot, Nav2, tour nodes, RViz
+  launch/b4_sim.launch.py         Gazebo + TurtleBot 4 on its dock in REPF B4
+  launch/slam_mapping.launch.py   make the real map
+  maps/repf_b4.pgm/.yaml          generated sim map
+  worlds/repf_b4.sdf              generated Gazebo world
+  web/index.html                  the button page
+  tour_guide_tb4/
+    planner.py      tour planner (no ROS)           tsp.py         Held-Karp, NN + 2-opt (no ROS)
+    grid_map.py     map loading, inflation, Dijkstra layout.py     layout -> world + map (no ROS)
+    tour_logic.py   tour state machine (no ROS)     stops.py       stops file (no ROS)
+    commands.py     "start all 180" parsing         speech_parse.py "I have five minutes" -> start all 300
+    follower.py     person behind the robot?        safety.py      safety layer arbiter (no ROS)
+    speed_log.py    leg times -> measured speed     speaker.py     espeak
+    plan_tour.py    plan + draw a route without the robot
+    tour_controller.py  ROS node: planner + state machine + Nav2/Create 3 actions
+    safety_layer.py     ROS node: Project 1 behaviors between Nav2 and cmd_vel
+    voice_command.py    ROS node: Vosk speech -> /tour/command
+    web_panel.py        ROS node: Start/Pause/Resume/Skip/End web page
+  test/             unit tests (fake robot on a fake clock) + flake8 / pep257
+docs/major_project/ project report, code documentation, route figures
+docs/project2/      Project 2 documents (moved here from the top of the folder)
+tools/gen_world.py  Project 1's room_hall world generator
+```
+
+## Install (Ubuntu 24.04, ROS 2 Jazzy)
+
+On top of the Project 1 setup (ROS 2 Jazzy + TurtleBot 4 simulator, see `SETUP_WINDOWS_PC.md`):
+
+```bash
+sudo apt install -y ros-jazzy-nav2-bringup ros-jazzy-slam-toolbox ros-jazzy-teleop-twist-keyboard espeak
+# optional extras
+sudo apt install -y ros-jazzy-apriltag-ros ros-jazzy-apriltag-msgs     # AprilTag check
+pip3 install --user --break-system-packages vosk sounddevice             # voice commands
+wget https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip && unzip vosk-model-small-en-us-0.15.zip -d ~/
+```
+
+From the directory containing `major_project/`, copy it into a new workspace as shown
+below. For an existing lab workspace, update the package sources there and keep your
+measured map and stops. The explicit build paths select the tour's copy of `reactive_tb4`.
+
+```bash
+mkdir -p ~/ros2_ws/src && cp -r major_project ~/ros2_ws/src/
+cd ~/ros2_ws
+colcon build --base-paths src/major_project/reactive_tb4 src/major_project/tour_guide_tb4
+source install/setup.bash
+```
+
+## Run it in Gazebo
+
+```bash
+export ROS_DOMAIN_ID=42
+ros2 launch tour_guide_tb4 tour_guide.launch.py
+```
+
+Wait for Nav2 to come up (RViz shows the map and the robot on its dock), then start a tour:
+
+```bash
+ros2 topic pub --once /tour/command std_msgs/String "data: 'start all 180'"   # all stops that fit in 3 min
+ros2 topic pub --once /tour/command std_msgs/String "data: 'start welcome,lab_corner'"
+ros2 topic pub --once /tour/command std_msgs/String "data: 'plan all 120'"    # preview only, no driving
+ros2 topic pub --once /tour/command std_msgs/String "data: 'pause'"           # also resume, skip, end
+ros2 service call /tour/skip std_srvs/srv/Trigger                             # services work too
+ros2 topic echo /tour/status
+```
+
+Keyboard override (goes through the safety layer, same as Project 1):
+
+```bash
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p stamped:=true -r cmd_vel:=keyboard/cmd_vel
+```
+
+Extras, all off by default:
+
+```bash
+ros2 launch tour_guide_tb4 tour_guide.launch.py voice:=true     # say "I have five minutes"
+ros2 launch tour_guide_tb4 tour_guide.launch.py web:=true       # buttons at http://<laptop-ip>:8080
+ros2 launch tour_guide_tb4 tour_guide.launch.py tags:=true      # AprilTag check (real robot)
+ros2 launch tour_guide_tb4 tour_guide.launch.py follower:=true  # "Please follow me" check (real robot)
+```
+
+## Moving to the real robot in REPF B4
+
+1. Connect to the robot the same way as Project 2 (same `ROS_DOMAIN_ID` as the robot; add
+   `namespace:=/<name>` if the lab robot uses a namespace).
+2. Make the real map: `ros2 launch tour_guide_tb4 slam_mapping.launch.py`, drive around slowly
+   with the keyboard, then `ros2 run nav2_map_server map_saver_cli -f ~/maps/repf_b4_real --free 0.196`.
+3. In RViz, use "Publish Point" (`ros2 topic echo /clicked_point`) to measure where the dock is
+   and where each exhibit is, and update `home`, `dock` and the stop poses in `config/stops.yaml`.
+4. Print tags 0 to 5 (tag36h11, 10 cm) and put them on stands at the stops.
+5. Keep the measured stops in a file you can reuse across builds, for example
+   `~/maps/stops_real.yaml`. Start the tour stack with that file and the matching map.
+   ```bash
+   ros2 launch tour_guide_tb4 tour_guide.launch.py sim:=false \
+       map:=$HOME/maps/repf_b4_real.yaml stops:=$HOME/maps/stops_real.yaml \
+       web:=true web_port:=8000
+   ```
+6. Wait for the map server and AMCL to report `active`. In RViz use **2D Pose Estimate**
+   at the robot's actual position and heading. Check that the scan lines up with the walls.
+   The controller starts the navigation lifecycle manager's activation sequence once it
+   sees the map-to-base transform. The web panel shows progress and accepts Start after
+   activation succeeds. If the docked robot supplies no scans, use the robot's usual
+   undock procedure in clear space, confirm `/scan` is publishing, then set the pose.
+   If you know the dock pose in this map, `set_initial_pose:=true`
+   enables automatic seeding while the robot reports that it is docked.
+7. After a few tours, `ros2 run tour_guide_tb4 leg_stats` shows the real average speed; set
+   `use_logged_speed: true` in `config/tour_params.yaml` to plan with it instead of 0.2 m/s.
+
+### Checking the lab launch
+
+Run these in a second terminal with the same ROS environment and domain. The examples
+assume the robot has an empty namespace. For a namespaced robot, prefix the node and
+topic names and remap `/tf` and `/tf_static` in the TF command.
+
+```bash
+ros2 lifecycle get /map_server
+ros2 lifecycle get /amcl
+ros2 topic echo /map --once --qos-durability transient_local --field info
+ros2 topic hz /scan                       # Ctrl+C after collecting samples
+ros2 run tf2_ros tf2_echo map base_link   # wait for repeated Translation values
+ros2 lifecycle get /bt_navigator          # active after navigation startup
+```
+
+If both localization nodes stay unconfigured, check the **launch terminal** for the
+first lifecycle manager error. A `symbol lookup error` naming
+`libnav2_lifecycle_manager_core.so` and `diagnostic_updater` means the manager could
+not load a compatible shared library. On the lab host, these read-only commands show
+the selected package prefix, installed versions, and unresolved relocations for the
+original system library. Run the library check in the environment that produced the error.
+
+```bash
+ros2 pkg prefix nav2_lifecycle_manager
+apt-cache policy ros-jazzy-nav2-lifecycle-manager ros-jazzy-diagnostic-updater
+ldd -r /opt/ros/jazzy/lib/libnav2_lifecycle_manager_core.so 2>&1 | grep -E 'diagnostic_updater|undefined symbol|not found'
+```
+
+Have the lab administrator align Nav2 and its dependencies from the same Jazzy
+repository snapshot. Check again from a shell sourced with the repaired system and
+workspace, with any temporary library overlays removed from that shell.
+
+To verify the web panel without moving the robot, request a plan through the same
+HTTP and ROS command path used by the Start button.
+
+```bash
+curl -fsS http://localhost:8000/status
+curl -fsS --data 'plan all 180' http://localhost:8000/command
+```
+
+The first response should contain the controller's `state`. The second should give a
+route summary. An empty `{}` or a no-reply message means the panel has yet to receive
+the corresponding controller message. If the panel reports an occupied port, use
+`ss -ltnp 'sport = :8000'` to identify the listener, or choose an unused `web_port`.
+
+## Tests and tools
+
+```bash
+colcon test --packages-select reactive_tb4 tour_guide_tb4 && colcon test-result --verbose
+```
+
+The tests run full tours against a fake robot on a fake clock: blocked stops, a stop that fails once,
+goals that hang (timeouts), pauses, skip and end, time limits, running late (short scripts), replanning
+after slow driving, the AprilTag search and re-localize, the follower check, teleop freezing the leg
+timer, and a failed undock. Plus the planner (Held-Karp vs brute force, 2-opt, time limits, unreachable
+stops), the layout (the committed world and map match the layout file), the voice parser, the follower
+check, the safety layer priorities and the leg log.
+
+The planner and layout code have no ROS imports, so they also run straight from the source folder:
+
+```bash
+cd tour_guide_tb4
+PYTHONPATH=../reactive_tb4 python3 -m tour_guide_tb4.plan_tour --limit 180 --png route.png
+python3 -m tour_guide_tb4.layout          # after editing config/b4_layout.yaml
+```
+
+Voice accuracy on recorded clips (a CSV with `file,expected` columns, e.g. `five_min.wav,start all 300`):
+
+```bash
+ros2 run tour_guide_tb4 voice_eval clips/labels.csv
+```
+
+## Status
+
+- Done and tested without ROS: planner, tour state machine, safety layer logic, voice parser,
+  follower check, layout -> world + map, leg log (79 unit tests, flake8 and pep257 clean).
+- Written but not run yet: the ROS nodes and launch files have not been run in Gazebo or on the
+  robot. No ROS install was available while writing them, so expect some fixes on the first Gazebo run
+  (that's step 1 of our plan in the report).
+- Still to do on hardware: real SLAM map of B4, measuring the real stop poses, tuning, testing
+  with people walking around, and practicing the demo.

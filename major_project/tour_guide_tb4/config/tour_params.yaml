@@ -1,0 +1,84 @@
+# Parameters for the tour guide's own nodes. Distances in meters, times in seconds.
+# (Nav2's settings are in nav2.yaml.)
+
+/**/tour_controller:
+  ros__parameters:
+    map_yaml: ''                 # '' = maps/repf_b4.yaml from this package
+    stops_file: ''               # '' = config/stops.yaml from this package
+    rate: 5.0                    # Hz for the tour state machine
+
+    # Planner
+    robot_radius: 0.22           # grow obstacles by this much (TB4 is ~0.17 + margin)
+    speed: 0.2                   # m/s average speed guess
+    turn_overhead: 5.0           # s per leg for turning and settling
+    plan_resolution: 0.10        # m grid for Dijkstra
+    use_logged_speed: false      # true = use the average from ~/.ros/tour_guide_legs.csv
+    leg_log_path: ~/.ros/tour_guide_legs.csv
+
+    # Recovering from problems
+    retries: 1                   # try a failed stop once more before skipping it
+    leg_timeout_factor: 2.0      # leg timeout = 2 x expected time ...
+    leg_timeout_padding: 20.0    # ... + 20 s
+
+    # Smoothness
+    replan_every_stop: true      # re-run the planner with the real time left after each stop
+    late_short_scripts: true     # use a stop's short script when running behind
+
+    # Start and finish
+    undock_at_start: true
+    dock_at_end: true
+    default_time_limit: 0.0      # used by the /tour/start service; 0 = no limit
+
+    # AprilTag check (needs apriltag_ros running on the OAK-D, see tour_guide.launch.py)
+    tag_check: false
+    tag_topic: detections
+    tag_wait: 2.0                # look this long before turning to search
+    tag_max_age: 0.5             # a detection counts as "seeing it now" for this long
+    skip_if_tag_missing: false   # false = present anyway after searching and re-localizing
+
+    # Is the visitor still following?
+    follower_check: false
+    follower_distance: 2.0       # person-sized blob behind us within this distance
+    follower_max_wait: 20.0      # stop waiting after this long and go on
+
+    # Talking
+    speech_enabled: true
+    speech_command: espeak
+    speech_wpm: 130
+
+    map_frame: map
+    base_frame: base_link
+
+/**/safety_layer:
+  ros__parameters:
+    rate: 20.0
+    nav_topic: nav_cmd_vel       # must match collision_monitor cmd_vel_out_topic in nav2.yaml
+    nav_cmd_stamped: true        # nav2.yaml has enable_stamped_cmd_vel: true
+    cmd_vel_stamped: true        # Create 3 on Jazzy takes TwistStamped (same as Project 1)
+    keyboard_topic: keyboard/cmd_vel
+    keyboard_stamped: true
+    nav_timeout: 0.5
+    teleop_timeout: 0.75         # same as Project 1
+    escape_enabled: true
+    escape_distance: 0.10        # Project 1 used 1 ft; under Nav2 only escape when really stuck
+    escape_spread_deg: 30.0
+    turn_speed: 1.0
+    robot_radius: 0.17
+    backup_distance: 0.15
+    backup_speed: 0.10
+    random_seed: -1
+
+/**/voice_command:
+  ros__parameters:
+    model_path: ~/vosk-model-small-en-us-0.15
+    sample_rate: 16000
+    device: -1                   # -1 = default microphone
+    audio_file: ''               # set to a WAV file to test without the mic
+    use_grammar: true            # only listen for our small word list
+    speech_enabled: true
+    ignore_after_speech: 0.7
+
+/**/web_panel:
+  ros__parameters:
+    host: 0.0.0.0
+    port: 8080

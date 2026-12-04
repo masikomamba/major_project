@@ -1,0 +1,42 @@
+# REPF B4 layout for the Tour Guide TurtleBot. This one file makes BOTH the
+# Gazebo world (worlds/repf_b4.sdf) and the Nav2 map (maps/repf_b4.pgm/.yaml):
+#
+#   cd tour_guide_tb4 && python3 -m tour_guide_tb4.layout
+#
+# Everything is in meters, in the map frame. The room interior runs from
+# (0, 0) in the south-west corner to (width, depth) in the north-east corner.
+# This is our best guess at the room; once we have a real SLAM map of B4 the
+# planner uses that map instead and this file only drives the simulator.
+name: repf_b4
+resolution: 0.05      # m per map cell (same as SLAM Toolbox's default)
+margin: 0.5           # unknown border drawn around the outside of the walls
+
+room:
+  width: 10.0         # x
+  depth: 7.0          # y
+
+wall:
+  thickness: 0.10
+  height: 0.60
+
+# Where the robot sits on its dock. Gazebo spawns the robot here (and the
+# dock 0.157 m in front of it), and AMCL starts here. Facing +x (east).
+robot_spawn: {x: 9.45, y: 1.0, yaw: 0.0}
+
+# Map-only box for the dock so the planner and AMCL know it is there.
+# Gazebo spawns the real dock model itself, so it is not added to the world.
+dock_footprint: {x: 9.72, y: 1.0, size_x: 0.20, size_y: 0.36}
+
+# Cardboard exhibit boards and dividers: length along their yaw, 5 cm thick.
+boards:
+  - {name: welcome_board,   x: 8.2, y: 2.9, length: 1.2, yaw: 0.0}
+  - {name: poster_board,    x: 6.6, y: 4.8, length: 1.4, yaw: 1.5708}
+  - {name: showcase_board,  x: 3.0, y: 6.4, length: 1.6, yaw: 0.0}
+  - {name: divider_board,   x: 3.6, y: 1.7, length: 1.6, yaw: 1.5708}
+
+# Tables (modeled as solid boxes so the lidar and the map agree).
+tables:
+  - {name: fleet_table,     x: 5.0, y: 0.7, size_x: 1.6, size_y: 0.8}
+  - {name: center_table,    x: 4.9, y: 3.3, size_x: 1.2, size_y: 0.6}
+  - {name: lab_table,       x: 9.2, y: 6.2, size_x: 0.8, size_y: 1.2}
+  - {name: workbench_table, x: 0.7, y: 3.5, size_x: 0.8, size_y: 2.0}
