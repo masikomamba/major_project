@@ -63,6 +63,7 @@ map_saver:
 
 bt_navigator:
   ros__parameters:
+    default_nav_to_pose_bt_xml: "$(find-pkg-share tour_guide_tb4)/behavior_trees/tour_recovery.xml"
     global_frame: map
     robot_base_frame: base_link
     odom_topic: odom

@@ -21,6 +21,7 @@ setup(
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         share('launch', '*.launch.py'),
+        share('behavior_trees', '*.xml'),
         share('config', '*.yaml'),
         share('maps', '*'),
         share('worlds', '*.sdf'),

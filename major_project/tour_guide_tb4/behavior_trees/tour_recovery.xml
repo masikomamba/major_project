@@ -1,0 +1,53 @@
+<!-- Adapted from Navigation2's Jazzy navigate_to_pose_w_replanning_and_recovery.xml
+     (Apache-2.0). The tour uses a shorter reverse and handles stalled progress first. -->
+<root BTCPP_format="4" main_tree_to_execute="Tour">
+  <BehaviorTree ID="Tour">
+    <RecoveryNode number_of_retries="6">
+      <PipelineSequence>
+        <ControllerSelector selected_controller="{controller}" default_controller="FollowPath" topic_name="controller_selector"/>
+        <PlannerSelector selected_planner="{planner}" default_planner="GridBased" topic_name="planner_selector"/>
+        <RateController hz="1.0">
+          <RecoveryNode number_of_retries="1">
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="{planner}" error_code_id="{compute_path_error_code}"/>
+            <Sequence>
+              <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
+              <ClearEntireCostmap service_name="global_costmap/clear_entirely_global_costmap"/>
+            </Sequence>
+          </RecoveryNode>
+        </RateController>
+        <RecoveryNode number_of_retries="1">
+          <FollowPath path="{path}" controller_id="{controller}" error_code_id="{follow_path_error_code}"/>
+          <Sequence>
+            <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
+            <Fallback>
+              <Sequence>
+                <!-- nav2_msgs/action/FollowPath.FAILED_TO_MAKE_PROGRESS -->
+                <ScriptCondition code="follow_path_error_code == 105"/>
+                <BackUp backup_dist="0.10" backup_speed="0.08" time_allowance="3.0" error_code_id="{backup_error_code}"/>
+              </Sequence>
+              <ClearEntireCostmap service_name="local_costmap/clear_entirely_local_costmap"/>
+            </Fallback>
+          </Sequence>
+        </RecoveryNode>
+      </PipelineSequence>
+      <Sequence>
+        <Fallback>
+          <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
+          <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
+        </Fallback>
+        <ReactiveFallback>
+          <GoalUpdated/>
+          <RoundRobin>
+            <Sequence>
+              <ClearEntireCostmap service_name="local_costmap/clear_entirely_local_costmap"/>
+              <ClearEntireCostmap service_name="global_costmap/clear_entirely_global_costmap"/>
+            </Sequence>
+            <Spin spin_dist="1.57" error_code_id="{spin_error_code}"/>
+            <Wait wait_duration="5.0"/>
+            <BackUp backup_dist="0.10" backup_speed="0.08" time_allowance="3.0" error_code_id="{backup_error_code}"/>
+          </RoundRobin>
+        </ReactiveFallback>
+      </Sequence>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

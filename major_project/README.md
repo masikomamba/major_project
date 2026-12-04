@@ -199,6 +199,15 @@ Hardware adds no fixed reverse after release. A `BACKUP_LIMIT` warning identifie
 base restriction on reverse travel. The simulator retains its distance-limited backup
 after release with a timeout if odometry shows no progress.
 
+With the packaged Nav2 configuration, `Failed to make progress` means the path
+follower missed its 0.30 m movement requirement over 15 seconds. Its first recovery
+for this error requests a 0.10 m Nav2 backup at 0.08 m/s with a three-second
+allowance. A successful backup retries the path. If the backup fails, Nav2 clears
+the local costmap and retries. The request still goes through Nav2's collision
+checks and the hardware safety layer. To confirm which tree the running robot
+loaded, run `ros2 param get /bt_navigator default_nav_to_pose_bt_xml` and look
+for `tour_recovery.xml`.
+
 Run these in a second terminal with the same ROS environment and domain. The examples
 assume the robot has an empty namespace. For a namespaced robot, prefix the node and
 topic names and remap `/tf` and `/tf_static` in the TF command.
