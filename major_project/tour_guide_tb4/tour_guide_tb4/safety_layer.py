@@ -135,7 +135,7 @@ class SafetyLayer(Node):
         bumped = any(d.type == HazardDetection.BUMP for d in msg.detections)
         if bumped and not self._bumped:
             self._bump_count += 1
-            self.get_logger().warn('Bump! Stopping and backing up.')
+            self.get_logger().warn('Bumper pressed. Holding stop until the bumper releases.')
         self._bumped = bumped
 
     def _on_scan(self, msg: LaserScan) -> None:

@@ -85,12 +85,17 @@ class EscapeWhileNavigating(EscapeSymmetric):
 
     A visitor standing close in front while the robot is presenting should
     not make it spin around, so the escape can only start when Nav2 has sent
-    a command recently. Once started, it still finishes the whole turn.
+    a forward command recently. A new stop, rotation or reverse command
+    cancels the escape so Nav2 can carry out its recovery.
     """
 
     def compute(self, sensors: SensorSnapshot) -> Optional[MotionCommand]:
         """Run the Project 1 escape only while navigating (or mid-turn)."""
-        if getattr(sensors, 'nav_command', None) is None and not self._tracker.active:
+        nav = getattr(sensors, 'nav_command', None)
+        if nav is not None and nav.linear <= 0.0:
+            self._tracker.cancel()
+            return None
+        if nav is None and not self._tracker.active:
             return None
         return super().compute(sensors)
 

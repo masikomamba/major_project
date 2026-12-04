@@ -2,6 +2,8 @@
 
 import math
 
+import pytest
+
 from reactive_tb4.behaviors import MotionCommand
 from reactive_tb4.perception import FrontObstacleReport
 from tour_guide_tb4.follower import nearest_follower
@@ -88,6 +90,19 @@ def test_escape_only_while_navigating():
     name, command = arbiter.arbitrate(snapshot(front=boxed_in,
                                                nav_command=MotionCommand(0.2, 0.0)))
     assert name == 'escape' and command.angular != 0.0
+
+
+@pytest.mark.parametrize('nav', [MotionCommand(-0.1, 0.0), MotionCommand(0.0, 0.0),
+                                 MotionCommand(0.0, 0.5)])
+def test_escape_yields_to_nav_recovery_or_stop(nav):
+    front = FrontObstacleReport(0.05, 0.06, 0.1, 0.05)
+    arbiter = build_safety_arbiter()
+    recovery = snapshot(front=front, nav_command=nav)
+    assert arbiter.arbitrate(recovery) == ('nav', nav)
+    forward = snapshot(front=front, nav_command=MotionCommand(0.2, 0.0))
+    assert arbiter.arbitrate(forward)[0] == 'escape'
+    assert arbiter.arbitrate(recovery) == ('nav', nav)
+    assert arbiter.arbitrate(snapshot())[0] == 'none'
 
 
 def test_leg_log_and_speed_estimate(tmp_path):
