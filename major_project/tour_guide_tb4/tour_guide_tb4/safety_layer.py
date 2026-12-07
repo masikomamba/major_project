@@ -1,9 +1,8 @@
 r"""ROS 2 node for the safety layer: Project 1's behaviors between Nav2 and the wheels.
 
-Nav2's final velocity output (after its collision monitor) is pointed at
-``nav_cmd_vel`` in ``config/nav2.yaml``. This node reads that, the bumper,
-the lidar, odometry and the keyboard, runs the arbiter from
-:mod:`tour_guide_tb4.safety` and publishes the winner on ``cmd_vel``.
+The smoothed Nav2 command goes through LiDAR steering, then the Nav2 collision
+monitor. The final arbiter receives only the monitored navigation command on
+``nav_cmd_vel``, along with bumper, odometry and keyboard input.
 
 When nothing wants control (Nav2 is quiet and no key is held) the node
 sends one stop command and then stays silent, so it never fights the
@@ -16,7 +15,6 @@ Keyboard override, in a second terminal::
 """
 
 import math
-import random
 import time
 from typing import Optional
 
@@ -33,7 +31,8 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from reactive_tb4.behaviors import MotionCommand, STOP
 from reactive_tb4.geometry_utils import yaw_from_quaternion
-from reactive_tb4.perception import analyze_front, FrontObstacleReport
+from reactive_tb4.perception import FrontObstacleReport
+from tour_guide_tb4.obstacle_avoidance import ObstacleAvoidance, project_front
 from tour_guide_tb4.safety import build_safety_arbiter, contact_sensor_blocker, SafetySnapshot
 
 
@@ -53,39 +52,34 @@ class SafetyLayer(Node):
             'nav_timeout': 0.5,            # s before Nav2's last command counts as stale
             'teleop_timeout': 0.75,        # s a key press keeps control (same as P1)
             'scan_timeout': 1.0,
-            'turn_speed': 1.0,
-            'escape_enabled': True,
-            'escape_distance': 0.10,       # m past the bumper; much tighter than P1's 1 ft
-            'escape_spread_deg': 30.0,
+            'escape_enabled': True,       # also honors existing opt-out configurations
+            'avoid_distance': 0.30,
+            'avoid_release_distance': 0.38,
+            'avoid_turn_speed': 0.60,
             'front_half_angle_deg': 60.0,
-            'symmetry_tolerance': 0.05,
-            'robot_radius': 0.17,
+            'robot_radius': 0.175,
             'backup_distance': 0.15,
             'backup_speed': 0.10,
             'base_bump_reflex': True,
             'base_frame': 'base_link',
-            'laser_yaw_fallback': math.pi / 2.0,
-            'tf_wait_time': 5.0,
-            'random_seed': -1,
         }
         for name, value in defaults.items():
             self.declare_parameter(name, value)
         p = self._param
-        seed = p('random_seed')
+        self._avoidance = ObstacleAvoidance(
+            p('robot_radius'), p('avoid_distance'), p('avoid_release_distance'),
+            p('avoid_turn_speed'))
         self._arbiter = build_safety_arbiter(
-            turn_speed=p('turn_speed'), escape_spread=math.radians(p('escape_spread_deg')),
             backup_distance=p('backup_distance'), backup_speed=p('backup_speed'),
-            escape_enabled=p('escape_enabled'),
-            base_bump_reflex=p('base_bump_reflex'),
-            rng=random.Random(None if seed < 0 else seed))
+            base_bump_reflex=p('base_bump_reflex'))
 
         self._nav: Optional[MotionCommand] = None
         self._nav_time: Optional[Time] = None
         self._teleop: Optional[MotionCommand] = None
         self._teleop_time: Optional[Time] = None
-        self._scan: Optional[LaserScan] = None
+        self._front_scan = None
+        self._steering = 'nav'
         self._scan_time: Optional[Time] = None
-        self._laser_yaw: Optional[float] = None
         self._bumped = False
         self._hazard_time: Optional[Time] = None
         self._odom_time: Optional[Time] = None
@@ -99,7 +93,7 @@ class SafetyLayer(Node):
         self._forward = 0.0
         self._odometer = 0.0
         self._last_name = 'none'
-        self._start = self.get_clock().now()
+        self._empty_front = FrontObstacleReport(math.inf, math.inf, p('avoid_distance'), 0.0)
 
         self._tf_buffer = Buffer()
         self._tf_listener = TransformListener(self._tf_buffer, self)
@@ -108,6 +102,8 @@ class SafetyLayer(Node):
         self._cmd_pub = self.create_publisher(out_type, 'cmd_vel', 10)
         self._behavior_pub = self.create_publisher(String, 'safety/active_behavior', 10)
         nav_type = TwistStamped if p('nav_cmd_stamped') else Twist
+        self._steered_pub = self.create_publisher(nav_type, 'tour_cmd_vel', 1)
+        self.create_subscription(nav_type, 'cmd_vel_smoothed', self._on_smoothed, 1)
         key_type = TwistStamped if p('keyboard_stamped') else Twist
         self.create_subscription(nav_type, p('nav_topic'), self._on_nav, 10)
         self.create_subscription(key_type, p('keyboard_topic'), self._on_keyboard, 10)
@@ -156,17 +152,38 @@ class SafetyLayer(Node):
         self._bumped = bumped
 
     def _on_scan(self, msg: LaserScan) -> None:
-        self._scan = msg
-        self._scan_time = self.get_clock().now()
-        if self._laser_yaw is None:
-            try:
-                tf = self._tf_buffer.lookup_transform(self._param('base_frame'),
-                                                      msg.header.frame_id, Time())
-                r = tf.transform.rotation
-                self._laser_yaw = yaw_from_quaternion(r.x, r.y, r.z, r.w)
-            except TransformException:
-                if self._age(self._start) > self._param('tf_wait_time'):
-                    self._laser_yaw = self._param('laser_yaw_fallback')
+        self._scan_time = Time.from_msg(msg.header.stamp, clock_type=self.get_clock().clock_type)
+        try:
+            tf = self._tf_buffer.lookup_transform(self._param('base_frame'),
+                                                  msg.header.frame_id, self._scan_time)
+        except TransformException:
+            self._front_scan = None
+            return
+        self._front_scan = project_front(
+            msg, tf.transform, self._avoidance.radius,
+            math.radians(self._param('front_half_angle_deg')),
+            self._avoidance.trigger, self._avoidance.release)
+
+    def _on_smoothed(self, msg) -> None:
+        nav = self._twist(msg)
+        if self._bumped or not self._param('escape_enabled'):
+            self._avoidance.reset()
+            mode, command = 'nav', nav
+        else:
+            fresh = 0 <= self._age(self._scan_time) < self._param('scan_timeout')
+            mode, command = self._avoidance.select(
+                nav, self._front_scan if fresh else None, time.monotonic())
+        if command != nav:
+            twist = Twist()
+            twist.linear.x, twist.angular.z = command.linear, command.angular
+            if isinstance(msg, TwistStamped):
+                msg.twist = twist
+            else:
+                msg = twist
+        self._steered_pub.publish(msg)
+        if mode != self._steering:
+            self.get_logger().info(f'LiDAR steering: {mode}')
+            self._steering = mode
 
     def _on_odom(self, msg: Odometry) -> None:
         self._odom_time = self.get_clock().now()
@@ -182,18 +199,6 @@ class SafetyLayer(Node):
         self._last_xy = (x, y)
 
     # ------------------------------------------------------------ main loop
-    def _front(self) -> FrontObstacleReport:
-        p = self._param
-        scan = self._scan
-        if scan is None or self._laser_yaw is None or self._age(self._scan_time) > \
-                p('scan_timeout'):
-            return FrontObstacleReport(math.inf, math.inf, p('escape_distance'),
-                                       p('symmetry_tolerance'))
-        return analyze_front(scan.ranges, scan.angle_min, scan.angle_increment,
-                             scan.range_min, scan.range_max, self._laser_yaw,
-                             p('robot_radius'), math.radians(p('front_half_angle_deg')),
-                             p('escape_distance'), p('symmetry_tolerance'))
-
     def _step(self) -> None:
         nav = self._nav if self._age(self._nav_time) < self._param('nav_timeout') else None
         teleop = self._teleop if self._age(self._teleop_time) < \
@@ -202,7 +207,8 @@ class SafetyLayer(Node):
             self._other_hazards, self._age(self._hazard_time), self._age(self._odom_time)
         ) if self._bumped else None
         snapshot = SafetySnapshot(
-            bumper_pressed=self._bumped, teleop_command=teleop, front=self._front(),
+            bumper_pressed=self._bumped, teleop_command=teleop,
+            front=self._front_scan.front if self._front_scan is not None else self._empty_front,
             yaw=self._yaw, forward_odometer=self._forward, nav_command=nav,
             bump_count=self._bump_count, odometer=self._odometer, now=time.monotonic(),
             contact_reverse_allowed=self._bumped and sensor_blocker is None)

@@ -84,17 +84,6 @@ def test_bump_then_back_up_then_hand_back_to_nav():
                                       odometer=0.16))[0] == 'nav'
 
 
-def test_escape_only_while_navigating():
-    boxed_in = FrontObstacleReport(0.05, 0.06, 0.1, 0.05)
-    arbiter = build_safety_arbiter()
-    # Presenting (Nav2 quiet) with a visitor right in front: do nothing.
-    assert arbiter.arbitrate(snapshot(front=boxed_in))[0] == 'none'
-    # Driving into a dead end: Project 1's escape turn takes over.
-    name, command = arbiter.arbitrate(snapshot(front=boxed_in,
-                                               nav_command=MotionCommand(0.2, 0.0)))
-    assert name == 'escape' and command.angular != 0.0
-
-
 def test_hardware_contact_stops_then_allows_only_filtered_straight_reverse():
     arbiter = build_safety_arbiter(base_bump_reflex=True)
     reverse = MotionCommand(-0.2, 0.0)
@@ -147,13 +136,10 @@ def test_stalled_reverse_expires_in_hardware_and_simulation():
 
 @pytest.mark.parametrize('nav', [MotionCommand(-0.1, 0.0), MotionCommand(0.0, 0.0),
                                  MotionCommand(0.0, 0.5)])
-def test_escape_yields_to_nav_recovery_or_stop(nav):
+def test_final_arbiter_preserves_collision_monitored_commands(nav):
     front = FrontObstacleReport(0.05, 0.06, 0.1, 0.05)
     arbiter = build_safety_arbiter()
     recovery = snapshot(front=front, nav_command=nav)
-    assert arbiter.arbitrate(recovery) == ('nav', nav)
-    forward = snapshot(front=front, nav_command=MotionCommand(0.2, 0.0))
-    assert arbiter.arbitrate(forward)[0] == 'escape'
     assert arbiter.arbitrate(recovery) == ('nav', nav)
     assert arbiter.arbitrate(snapshot())[0] == 'none'
 

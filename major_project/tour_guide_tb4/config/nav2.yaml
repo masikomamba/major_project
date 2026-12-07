@@ -1,10 +1,9 @@
 # Nav2 (ROS 2 Jazzy) settings for the Tour Guide TurtleBot 4.
 # Used for both localization (map_server + AMCL on a saved map) and navigation.
 #
-# The one big change from a stock setup: collision_monitor's output goes to
-# "nav_cmd_vel" instead of "cmd_vel". Our safety_layer node reads that, runs the
-# Project 1 bump/teleop/escape behaviors on top, and is the only thing that
-# publishes "cmd_vel" to the robot.
+# The safety layer checks the smoothed Nav2 command against the front scan
+# and sends its decision on tour_cmd_vel. The collision monitor filters that
+# command onto nav_cmd_vel before final bumper/keyboard arbitration.
 #
 # Values we expect to tune on the real robot (like we did in Project 2) are
 # marked TUNE.
@@ -272,7 +271,7 @@ collision_monitor:
   ros__parameters:
     base_frame_id: base_link
     odom_frame_id: odom
-    cmd_vel_in_topic: cmd_vel_smoothed
+    cmd_vel_in_topic: tour_cmd_vel    # steered Nav2 command, before collision checking
     cmd_vel_out_topic: nav_cmd_vel      # -> safety_layer -> cmd_vel
     state_topic: collision_monitor_state
     transform_tolerance: 0.2

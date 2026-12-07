@@ -59,14 +59,12 @@
     keyboard_stamped: true
     nav_timeout: 0.5
     teleop_timeout: 0.75         # same as Project 1
-    escape_enabled: true
-    escape_distance: 0.10        # Project 1 used 1 ft; under Nav2 only escape when really stuck
-    escape_spread_deg: 30.0
-    turn_speed: 1.0
-    robot_radius: 0.17
+    avoid_distance: 0.30         # frontal clearance beyond the robot body
+    avoid_release_distance: 0.38
+    avoid_turn_speed: 0.60       # rad/s
+    robot_radius: 0.175          # same circular footprint as the Nav2 costmaps
     backup_distance: 0.15
     backup_speed: 0.10
-    random_seed: -1
 
 /**/voice_command:
   ros__parameters:

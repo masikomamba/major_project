@@ -16,7 +16,7 @@ What starts:
 * ``sim:=true``: Gazebo with REPF B4 and a TurtleBot 4 on its dock (b4_sim.launch.py)
 * Nav2 localization (map_server + AMCL on the saved map) and navigation
 * ``tour_controller``: planner (top layer) + tour state machine (middle layer)
-* ``safety_layer``: Project 1 bump / teleop / escape behaviors under Nav2 (bottom layer)
+* ``safety_layer``: front LiDAR steering and bumper / teleop arbitration
 * optional: ``voice_command`` (voice:=true), ``web_panel`` (web:=true),
   ``apriltag_ros`` on the OAK-D (tags:=true), RViz (rviz:=true)
 """

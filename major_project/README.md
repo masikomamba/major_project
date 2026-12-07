@@ -45,12 +45,28 @@ $ ros2 run tour_guide_tb4 plan_tour --limit 150 --png route.png
 |---|---|
 | P1 `HaltOnBump` | Stops on contact. Hardware uses the Create 3 bump reflex and can pass a bounded, straight Nav2 reverse during sustained front contact. |
 | P1 `KeyboardTeleop` | Safety layer priority 2: hold a key to take over from the tour, let go to hand it back |
-| P1 `EscapeSymmetric` | Safety layer priority 4: turn around if boxed in (only while Nav2 is driving) |
+| P1 obstacle avoidance | Check the smoothed Nav2 drive command against the front scan. A close obstacle on one side can trigger a short turn toward the open side. |
 | P1 `PriorityArbiter` | Runs the safety layer. The same "higher priority always wins" idea is why operator commands (pause, skip, end) always beat the plan |
-| P1 `perception.analyze_front` | Front obstacle check for the escape behavior |
+| P1 left/right front clearance | The tour computes clearance from the body using the LiDAR mounting transform and checks whether the obstacle lies in the commanded arc. |
 | P1 Gazebo world + launch (GZ_IP / world path fix, RViz) | `b4_sim.launch.py` loads our own REPF B4 world the same way |
 | P2 `use_sim_time` follows `sim` | Same switch in `tour_guide.launch.py`, so `sim:=false` runs on the real robot |
 | P1 occupancy mapper | **Replaced**: the planner needs a fixed map, so we use a saved map with AMCL |
+
+## Front LiDAR avoidance during a tour
+
+During a tour, Nav2 keeps the current exhibit goal and updates its path at 1 Hz.
+The steering filter passes a clear detour immediately. If the commanded path
+would hit a close obstacle on one side, the filter requests an in-place turn
+away for up to two seconds. Entry clearance is 0.30 m from the body and release
+clearance is 0.38 m. When both sides obstruct the drive, the robot holds for a
+new path or a Nav2 recovery. The usual leg timeout and retry still apply.
+
+To check this on the robot, observe the path in RViz and the `LiDAR steering`
+messages in the launch terminal. With a chair partly blocking the path on the
+left, look for a Nav2 detour or `avoid right`, then `nav` as the path clears.
+Repeat on the opposite side and with both sides obstructed. For a hold, compare
+`ros2 topic echo /tour_cmd_vel` (requested steering) with
+`ros2 topic echo /nav_cmd_vel` (after collision monitoring).
 
 ## Layout
 
