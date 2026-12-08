@@ -107,6 +107,25 @@ def test_keep_detour_side_across_centerline_noise():
     assert steering.select(MotionCommand(0.2, -0.01), noisy, 0.1)[1] == first
 
 
+@pytest.mark.parametrize('open_side', [-1, 1])
+def test_turns_on_first_command_with_a_wall_beyond_the_detour(open_side):
+    # A centered obstacle is 40 cm away. Only one side has clearance, and the
+    # outer beams there intersect a side wall beyond the robot's intended path.
+    rays = [(a, 0.4) for a in range(-5, 6)]
+    for a in range(-90, 91):
+        if abs(a) > 5:
+            wall_y = 0.9 if a * open_side > 0 else 0.5
+            rays.append((a, wall_y / abs(math.sin(math.radians(a)))))
+    steering = ObstacleAvoidance()
+    view = scan(rays)
+    assert steering.select(FORWARD, view, 0)[1] == MotionCommand(0, open_side * 0.6)
+    assert steering.heading * open_side > 0
+    # Without evidence through the chosen opening, hold again.
+    unknown = scan(rays + [(a * open_side, math.nan) for a in range(35, 46)])
+    assert steering.select(FORWARD, unknown, 0.1) == ('blocked', STOP)
+    assert steering.block_reason == 'no observed robot-width detour'
+
+
 def test_missing_front_observations_and_recovery_commands():
     steering = ObstacleAvoidance()
     missing = scan([(15, 0.40)], background=math.nan)

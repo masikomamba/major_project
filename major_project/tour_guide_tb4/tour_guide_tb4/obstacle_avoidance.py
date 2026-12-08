@@ -1,5 +1,6 @@
 """Select a short-range steering command before Nav2's collision monitor."""
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 import math
 
@@ -23,31 +24,24 @@ def _gap_headings(rays, points, origin, nearest, width_radius, travel):
     if nearest <= width_radius:
         return ()
     gate = math.sqrt(nearest**2 - width_radius**2)
-    sectors = []
-    start = previous = None
-    for angle, clear in sorted(rays):
-        if not clear or (previous is not None and angle - previous > math.radians(3)):
-            if start is not None:
-                sectors.append((start, previous))
-            start = None
-        if clear and start is None:
-            start = angle
-        previous = angle
-    if start is not None:
-        sectors.append((start, previous))
+    if len(rays) < 2:
+        return ()
+    rays.sort()
+    angles = [angle for angle, _ in rays]
+    # Use the shorter of the two observations throughout each beam interval.
+    # Invalid returns and unsampled angular gaps cannot establish free space.
+    depths = [min(r1, r2) * math.cos((a2 - a1) / 2) if a2 - a1 <= math.radians(3) else 0.0
+              for (a1, r1), (a2, r2) in zip(rays, rays[1:])]
+    end = travel + width_radius
+    slices = max(1, math.ceil((end - gate) / 0.15))
+    distances = [gate + (end - gate) * i / slices for i in range(slices + 1)]
 
     headings = []
     for degrees in range(5, 66, 5):
         for sign in (1, -1):
             angle = math.radians(sign * degrees)
             c, s = math.cos(angle), math.sin(angle)
-            # All four corridor corners must fit inside the same free scan fan.
-            bearings = [math.atan2(d * s + offset * c - origin.y,
-                                   d * c - offset * s - origin.x)
-                        for d in (gate, travel + width_radius)
-                        for offset in (-width_radius, width_radius)]
-            lo, hi = min(bearings), max(bearings)
-            if not any(a <= lo and hi <= b for a, b in sectors):
+            if not _observed_corridor(angles, depths, origin, c, s, width_radius, distances):
                 continue
             # Catch off-axis returns before the gate, including mounting offsets.
             for x, y in points:
@@ -57,6 +51,27 @@ def _gap_headings(rays, points, origin, nearest, width_radius, travel):
             else:
                 headings.append(angle)
     return tuple(headings)
+
+
+def _observed_corridor(angles, depths, origin, c, s, width_radius, distances):
+    """Require continuous scan coverage to the farthest corner of each short section."""
+    previous = None
+    for d in distances:
+        corners = [(d * c - offset * s - origin.x, d * s + offset * c - origin.y)
+                   for offset in (-width_radius, width_radius)]
+        edge = [(math.atan2(y, x), math.hypot(x, y)) for x, y in corners]
+        if previous is not None:
+            quad = previous + edge
+            lo = min(a for a, _ in quad)
+            hi = max(a for a, _ in quad)
+            if lo < angles[0] or hi > angles[-1]:
+                return False
+            first = bisect_right(angles, lo) - 1
+            last = bisect_left(angles, hi)
+            if first >= last or min(depths[first:last]) < max(r for _, r in quad):
+                return False
+        previous = edge
+    return True
 
 
 def project_front(scan, transform, radius, half_angle, trigger, release,
@@ -76,7 +91,6 @@ def project_front(scan, transform, radius, half_angle, trigger, release,
     rays = []
     width_radius = radius + gap_margin
     far = math.hypot(detour_distance + width_radius, width_radius)
-    laser_depth = far + math.hypot(origin.x, origin.y)
     for i, distance in enumerate(scan.ranges):
         angle = scan.angle_min + i * scan.angle_increment
         c, s = math.cos(angle), math.sin(angle)
@@ -86,7 +100,7 @@ def project_front(scan, transform, radius, half_angle, trigger, release,
                                          scan.range_min <= distance <= scan.range_max)
         if abs(bearing) <= math.pi / 2:
             depth = min(distance, scan.range_max) * math.hypot(dx, dy)
-            rays.append((bearing, valid and depth >= laser_depth))
+            rays.append((bearing, depth if valid else 0.0))
         if not valid:
             continue
         if abs(bearing) <= half_angle:
@@ -145,9 +159,11 @@ class ObstacleAvoidance:
         self.active = False
         self.turn_started = None
         self.heading = None
+        self.block_reason = None
 
     def select(self, nav, scan, now):
         """Evaluate one incoming command. Never initiate motion without a Nav2 command."""
+        self.block_reason = None
         if nav.linear < 0 or nav == STOP:
             self.reset()
             return 'nav', nav
@@ -163,6 +179,9 @@ class ObstacleAvoidance:
                 # Nav2 can be turning back to a stale path. Offer the other
                 # observed opening to the planner while holding this command.
                 self.heading = next(iter(scan.headings), None)
+                self.block_reason = 'no observed robot-width detour'
+                if self.heading is not None:
+                    self.block_reason = 'opening is on the opposite side of the requested turn'
                 return 'blocked', STOP
             self.reset()
             return 'nav', nav
@@ -172,6 +191,7 @@ class ObstacleAvoidance:
         self.active = True
         if not scan.headings:
             self.heading = None
+            self.block_reason = 'no observed robot-width detour'
             return 'blocked', STOP
         preferred = self.heading
         if preferred is None:
@@ -183,6 +203,7 @@ class ObstacleAvoidance:
             self.turn_started = now
         # Give Nav2 recovery control if this correction fails to open the path.
         if now - self.turn_started >= 2.0:
+            self.block_reason = 'two-second turn allowance reached'
             return 'blocked', STOP
         if self.heading < 0:
             return 'avoid right', MotionCommand(0.0, -self.turn_speed)

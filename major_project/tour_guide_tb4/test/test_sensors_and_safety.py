@@ -12,7 +12,8 @@ from reactive_tb4.behaviors import MotionCommand
 from reactive_tb4.perception import FrontObstacleReport
 from tour_guide_tb4.follower import nearest_follower
 from tour_guide_tb4.safety import (
-    build_safety_arbiter, contact_sensor_blocker, needs_bumper_backup, SafetySnapshot)
+    build_safety_arbiter, contact_sensor_blocker, needs_bumper_backup, ReverseCommandTrace,
+    SafetySnapshot)
 from tour_guide_tb4.speed_log import append_leg, estimate_speed, Leg, load_legs
 
 N = 360
@@ -107,6 +108,23 @@ def test_contact_needs_periodic_hazards_and_odometry():
     assert 'hazard report' in contact_sensor_blocker(set(), 0.5, 0)
     assert 'odometry' in contact_sensor_blocker(set(), 0, 0.5)
     assert '[2, 4]' in contact_sensor_blocker({4, 2}, 0, 0)
+
+
+def test_reverse_summary_reports_tiny_constant_speed_and_a_missing_output():
+    trace = ReverseCommandTrace()
+    for now in (1.0, 1.1, 1.2):
+        trace.observe('tour_cmd_vel', -0.08, now)
+        trace.observe('nav_cmd_vel', -0.00048, now)
+        trace.observe('cmd_vel', -0.00048, now)
+    assert trace.summary_if_quiet(1.3) is None
+    message = trace.summary_if_quiet(1.8)
+    assert 'tour_cmd_vel -0.080000 m/s (3 negative samples)' in message
+    assert 'nav_cmd_vel -0.000480 m/s (3 negative samples)' in message
+    assert 'cmd_vel -0.000480 m/s (3 negative samples)' in message
+    assert trace.summary_if_quiet(2.0) is None
+    trace.observe('tour_cmd_vel', -0.08, 2.1)
+    trace.observe('cmd_vel', 0.0, 2.2)
+    assert 'cmd_vel no negative samples' in trace.summary_if_quiet(3.0)
 
 
 def test_bumper_request_requires_sustained_eligible_halt():

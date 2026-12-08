@@ -17,6 +17,41 @@ from reactive_tb4.behaviors import (
 OVERRIDE_BEHAVIORS = ('halt', 'teleop', 'backup')
 
 
+class ReverseCommandTrace:
+    """Summarize negative samples at each navigation stage during a reverse attempt."""
+
+    def __init__(self):
+        """Start with no active attempt."""
+        self.samples = {}
+        self.first = self.last = None
+
+    def observe(self, topic, linear, now):
+        """Record the strongest reverse and the number of negative commands."""
+        if linear >= 0:
+            return
+        if self.first is None:
+            self.first = now
+        self.last = now
+        peak, count = self.samples.get(topic, (0.0, 0))
+        self.samples[topic] = min(peak, linear), count + 1
+
+    def summary_if_quiet(self, now):
+        """Report once after half a second without a negative command at any stage."""
+        if self.last is None or now - self.last < 0.5:
+            return None
+        parts = []
+        for topic in ('tour_cmd_vel', 'nav_cmd_vel', 'cmd_vel'):
+            if topic in self.samples:
+                peak, count = self.samples[topic]
+                parts.append(f'{topic} {peak:.6f} m/s ({count} negative samples)')
+            else:
+                parts.append(f'{topic} no negative samples')
+        message = f'Reverse command peaks over {self.last - self.first:.2f} s: ' + ', '.join(parts)
+        self.samples.clear()
+        self.first = self.last = None
+        return message
+
+
 def contact_sensor_blocker(other_hazards, hazard_age: float, odom_age: float) -> Optional[str]:
     """Explain which sensor check prevents reversing during bumper contact."""
     if not 0 <= hazard_age < 0.5:

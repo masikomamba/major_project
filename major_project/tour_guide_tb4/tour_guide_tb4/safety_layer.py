@@ -35,7 +35,8 @@ from reactive_tb4.geometry_utils import yaw_from_quaternion
 from reactive_tb4.perception import FrontObstacleReport
 from tour_guide_tb4.obstacle_avoidance import ObstacleAvoidance, project_front
 from tour_guide_tb4.safety import (
-    build_safety_arbiter, contact_sensor_blocker, needs_bumper_backup, SafetySnapshot)
+    build_safety_arbiter, contact_sensor_blocker, needs_bumper_backup, ReverseCommandTrace,
+    SafetySnapshot)
 
 
 class SafetyLayer(Node):
@@ -101,6 +102,7 @@ class SafetyLayer(Node):
         self._other_hazards = set()
         self._last_hold_reason = None
         self._reverse_start_xy = None
+        self._reverse_trace = ReverseCommandTrace()
         self._backup_limited = False
         self._bump_count = 0
         self._yaw = 0.0
@@ -147,6 +149,7 @@ class SafetyLayer(Node):
     # ------------------------------------------------------------ callbacks
     def _on_nav(self, msg) -> None:
         self._nav = self._twist(msg)
+        self._reverse_trace.observe('nav_cmd_vel', self._nav.linear, time.monotonic())
         self._nav_time = self.get_clock().now()
 
     def _on_keyboard(self, msg) -> None:
@@ -204,6 +207,7 @@ class SafetyLayer(Node):
             else:
                 msg = twist
         self._steered_pub.publish(msg)
+        self._reverse_trace.observe('tour_cmd_vel', command.linear, time.monotonic())
         if self._bumped and command.linear < 0 and command.angular == 0:
             self._upstream_reverse = self.get_clock().now()
         if self._avoidance.heading is not None and self._steering_scan != self._scan_time:
@@ -215,9 +219,10 @@ class SafetyLayer(Node):
             point.point.y = travel * math.sin(self._avoidance.heading)
             self._via_pub.publish(point)
             self._steering_scan = self._scan_time
-        if mode != self._steering:
-            self.get_logger().info(f'LiDAR steering: {mode}')
-            self._steering = mode
+        status = f'{mode} ({self._avoidance.block_reason})' if mode == 'blocked' else mode
+        if status != self._steering:
+            self.get_logger().info(f'LiDAR steering: {status}')
+            self._steering = status
 
     def _on_odom(self, msg: Odometry) -> None:
         self._odom_time = self.get_clock().now()
@@ -261,13 +266,17 @@ class SafetyLayer(Node):
         else:
             self._publish(command)
         if name in ('nav', 'backup') and command.linear < 0:
+            self._reverse_trace.observe('cmd_vel', command.linear, time.monotonic())
             if self._reverse_start_xy is None and self._last_xy is not None:
                 self._reverse_start_xy = self._last_xy
-                self.get_logger().info(f'Passing reverse to cmd_vel: {command.linear:.3f} m/s')
+                self.get_logger().info(f'Passing reverse to cmd_vel: {command.linear:.6f} m/s')
         elif self._reverse_start_xy is not None:
             distance = math.dist(self._reverse_start_xy, self._last_xy)
-            self.get_logger().info(f'Reverse output ended. Odometry displacement: {distance:.3f} m')
+            self.get_logger().info(f'Reverse output ended. Odometry displacement: {distance:.6f} m')
             self._reverse_start_xy = None
+        summary = self._reverse_trace.summary_if_quiet(time.monotonic())
+        if summary:
+            self.get_logger().info(summary)
         reason = None
         if name == self._last_name == 'halt' and self._param('base_bump_reflex'):
             if sensor_blocker:
