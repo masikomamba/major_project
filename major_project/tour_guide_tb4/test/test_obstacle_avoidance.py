@@ -66,6 +66,47 @@ def test_off_path_obstacle_and_transform():
     assert steering.select(FORWARD, inverted, 1)[0] == 'avoid left'
 
 
+@pytest.mark.parametrize('closed_side', [-1, 1])
+def test_centered_can_and_a_single_robot_width_opening(closed_side):
+    # The can straddles the centerline. A farther wall blocks one detour
+    # outside the old 0.38 m release zone; Nav2 is initially steering that way.
+    can = [(deg, 0.40) for deg in range(-12, 13)]
+    wall = [(closed_side * deg, 0.76) for deg in range(13, 91)]
+    view = scan(can + wall)
+    steering = ObstacleAvoidance()
+    mode, command = steering.select(MotionCommand(0.2, closed_side * 0.02), view, 0)
+    assert mode.startswith('avoid')
+    assert command == MotionCommand(0, -closed_side * 0.6)
+    assert steering.heading * closed_side < 0
+    spin = MotionCommand(0, -closed_side * 0.5)
+    assert steering.select(spin, view, 0.1) == ('nav', spin)
+    assert steering.select(MotionCommand(0, -spin.angular), view, 0.2) == ('blocked', STOP)
+
+
+@pytest.mark.parametrize('slit', [False, True])
+def test_spanning_board_or_narrow_slit_holds(slit):
+    wall = [(deg, 0.40 / math.cos(math.radians(deg))) for deg in range(-85, 86)
+            if not (slit and 20 < deg < 42)]
+    view = scan(wall)
+    assert not view.headings
+    assert ObstacleAvoidance().select(FORWARD, view, 0) == ('blocked', STOP)
+
+
+def test_unknown_or_shallow_scan_cannot_supply_a_gap():
+    can = [(deg, 0.4) for deg in range(-5, 6)]
+    for background in (math.nan, 0.75):
+        assert not scan(can, background=background).headings
+
+
+def test_keep_detour_side_across_centerline_noise():
+    steering = ObstacleAvoidance()
+    can = [(deg, 0.4) for deg in range(-10, 11)]
+    view = scan(can)
+    first = steering.select(FORWARD, view, 0)[1]
+    noisy = scan(can + [(5, 0.39)])
+    assert steering.select(MotionCommand(0.2, -0.01), noisy, 0.1)[1] == first
+
+
 def test_missing_front_observations_and_recovery_commands():
     steering = ObstacleAvoidance()
     missing = scan([(15, 0.40)], background=math.nan)
@@ -81,6 +122,7 @@ def test_missing_front_observations_and_recovery_commands():
 
 def test_ros_relay_keeps_stamp_and_stops_on_stale_scan():
     pytest.importorskip('rclpy')
+    from builtin_interfaces.msg import Time
     from geometry_msgs.msg import TwistStamped
     from tour_guide_tb4.safety_layer import SafetyLayer
 
@@ -89,8 +131,11 @@ def test_ros_relay_keeps_stamp_and_stops_on_stale_scan():
     node._avoidance = ObstacleAvoidance()
     node._front_scan = scan([(15, 0.35)])
     node._bumped = False
-    node._param.side_effect = {'escape_enabled': True, 'scan_timeout': 1.0}.__getitem__
     node._age.side_effect = [0.1, 1.1]
+    node._detour_distance = 0.85
+    node._param.side_effect = {'escape_enabled': True, 'scan_timeout': 1.0,
+                               'base_frame': 'base_link'}.__getitem__
+    node._scan_time.to_msg.return_value = Time(sec=101)
     for expected_angular in (-0.6, 0.0):
         msg = TwistStamped()
         msg.header.stamp.sec = 101
@@ -100,3 +145,7 @@ def test_ros_relay_keeps_stamp_and_stops_on_stale_scan():
         assert published.header.stamp.sec == 101
         assert published.twist.linear.x == 0.0
         assert published.twist.angular.z == expected_angular
+    waypoint, = node._via_pub.publish.call_args.args
+    assert node._via_pub.publish.call_count == 1
+    assert waypoint.header.frame_id == 'base_link' and waypoint.header.stamp.sec == 101
+    assert waypoint.point.x > 0 and waypoint.point.y < 0

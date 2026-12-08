@@ -28,7 +28,7 @@ from typing import Optional
 from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_share_directory
 from builtin_interfaces.msg import Duration
-from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped
+from geometry_msgs.msg import Point, PointStamped, PoseStamped, PoseWithCovarianceStamped
 from irobot_create_msgs.action import Dock, Undock
 from irobot_create_msgs.msg import DockStatus
 from nav2_msgs.action import NavigateToPose, Spin
@@ -47,6 +47,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from reactive_tb4.geometry_utils import yaw_from_quaternion
 from tour_guide_tb4 import speed_log
 from tour_guide_tb4.commands import Command, parse_command
+from tour_guide_tb4.detour import DetourLeg
 from tour_guide_tb4.follower import FollowerParams, nearest_follower
 from tour_guide_tb4.grid_map import GridMap
 from tour_guide_tb4.planner import TourPlanner
@@ -128,6 +129,8 @@ class RosTourRobot(TourRobot):
         self._node = node
         p = node.param
         self._nav = ActionRunner(node, NavigateToPose, 'navigate_to_pose')
+        self._leg = DetourLeg(self._nav, self._send_nav_pose, node.get_logger().info)
+        self._detour_point = None
         self._spin = ActionRunner(node, Spin, 'spin')
         self._dock = ActionRunner(node, Dock, 'dock')
         self._undock = ActionRunner(node, Undock, 'undock')
@@ -151,6 +154,7 @@ class RosTourRobot(TourRobot):
                                  qos_profile_sensor_data)
         node.create_subscription(LaserScan, 'scan', self._on_scan, qos_profile_sensor_data)
         node.create_subscription(String, 'safety/active_behavior', self._on_safety, 10)
+        node.create_subscription(PointStamped, 'safety/detour_point', self._on_detour, 1)
         if AprilTagDetectionArray is not None:
             node.create_subscription(AprilTagDetectionArray, p('tag_topic'), self._on_tags, 10)
         elif p('tag_check'):
@@ -172,6 +176,8 @@ class RosTourRobot(TourRobot):
         return 0.0 <= self._age(self._last_scan_time) <= 2.0
 
     def _on_safety(self, msg: String) -> None:
+        if msg.data in OVERRIDE_BEHAVIORS:
+            self._detour_point = None
         if msg.data == 'halt':
             # Sustained contact can last forever. Let the normal leg retry/skip timer run.
             self._override_time = None
@@ -220,7 +226,44 @@ class RosTourRobot(TourRobot):
         return self._dock_runner.status
 
     def navigate(self, pose: Pose2D) -> None:
-        """Send a Nav2 goal."""
+        """Start a tour leg to an exhibit or home."""
+        self._detour_point = None
+        self._leg.start(pose, self.now())
+
+    def _on_detour(self, msg: PointStamped) -> None:
+        """Keep one scan-stamped opening while odometry TF catches up."""
+        if (self._nav.status != ACTIVE or self._leg.via or self.override_active()
+                or msg.header.frame_id != self._node.param('base_frame')):
+            return
+        if self._detour_point is None:
+            self._detour_point = msg
+
+    def _try_detour(self):
+        """Fix the opening in the map at scan time even if the robot has since turned."""
+        msg = self._detour_point
+        if msg is None:
+            return
+        stamp = Time.from_msg(msg.header.stamp, clock_type=self._node.get_clock().clock_type)
+        if self.override_active() or not 0 <= self._age(stamp) < 1.0:
+            self._detour_point = None
+            return
+        try:
+            tf = self._node._tf_buffer.lookup_transform(
+                self._node.param('map_frame'), msg.header.frame_id, stamp).transform
+        except TransformException:
+            return
+        self._detour_point = None
+        q = tf.rotation
+        yaw = yaw_from_quaternion(q.x, q.y, q.z, q.w)
+        origin = Pose2D(tf.translation.x, tf.translation.y, yaw)
+        dx, dy = msg.point.x, msg.point.y
+        waypoint = Pose2D(origin.x + dx * math.cos(yaw) - dy * math.sin(yaw),
+                          origin.y + dx * math.sin(yaw) + dy * math.cos(yaw),
+                          yaw + math.atan2(dy, dx))
+        self._leg.suggest(origin, waypoint, stamp.nanoseconds * 1e-9, self.now())
+
+    def _send_nav_pose(self, pose):
+        """Use the same behavior tree for preemption, recovery and final approach."""
         goal = NavigateToPose.Goal()
         goal.pose = self._node.pose_stamped(pose)
         goal.behavior_tree = self._node.param('tour_behavior_tree')
@@ -230,11 +273,13 @@ class RosTourRobot(TourRobot):
 
     def cancel_navigation(self) -> None:
         """Cancel the Nav2 goal."""
-        self._nav.cancel()
+        self._detour_point = None
+        self._leg.cancel()
 
     def nav_status(self) -> str:
         """Return the status of the Nav2 goal."""
-        return self._nav.status
+        self._try_detour()
+        return self._leg.status(self.now())
 
     def say(self, text: str) -> None:
         """Speak and also publish the text (for logs and the web page)."""

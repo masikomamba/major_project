@@ -62,6 +62,8 @@
     avoid_distance: 0.30         # frontal clearance beyond the robot body
     avoid_release_distance: 0.38
     avoid_turn_speed: 0.60       # rad/s
+    detour_distance: 0.85        # robot center to the temporary Nav2 waypoint, in meters
+    gap_margin: 0.03             # extra meters on each side of the robot
     robot_radius: 0.175          # same circular footprint as the Nav2 costmaps
     backup_distance: 0.15
     backup_speed: 0.10

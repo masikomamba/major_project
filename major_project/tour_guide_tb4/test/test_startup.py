@@ -1,5 +1,6 @@
 """Check delayed localization and lifecycle responses without driving a robot."""
 
+import math
 from unittest.mock import Mock
 
 import pytest
@@ -21,11 +22,41 @@ def test_navigation_goal_includes_selected_tree(controller_type):
     robot = Mock()
     robot._node.pose_stamped.return_value = PoseStamped()
     robot._node.param.return_value = '/workspace/share/behavior_trees/tour_recovery.xml'
-    RosTourRobot.navigate(robot, Mock())
+    RosTourRobot._send_nav_pose(robot, Mock())
     robot._node.param.assert_called_once_with('tour_behavior_tree')
     goal, = robot._nav.send.call_args.args
     assert goal.behavior_tree == robot._node.param.return_value
     assert goal.pose == robot._node.pose_stamped.return_value
+
+
+def test_detour_uses_scan_time_even_if_map_transform_arrives_late(controller_type):
+    from geometry_msgs.msg import PointStamped, TransformStamped
+    from rclpy.time import Time
+    from tf2_ros import TransformException
+    from tour_guide_tb4.tour_controller import RosTourRobot
+
+    robot = Mock()
+    robot.override_active.return_value = False
+    robot._age.return_value = 0.2
+    robot._node.get_clock.return_value.clock_type = Time().clock_type
+    robot._node.param.return_value = 'map'
+    point = PointStamped()
+    point.header.frame_id = 'base_link'
+    point.header.stamp.sec = 11
+    point.point.x, point.point.y = 0.6, 0.4
+    robot._detour_point = point
+    transform = TransformStamped()
+    transform.transform.translation.x = 3.0
+    transform.transform.rotation.z = transform.transform.rotation.w = math.sqrt(0.5)
+    lookup = robot._node._tf_buffer.lookup_transform
+    lookup.side_effect = [TransformException('Waiting for odometry'), transform]
+    RosTourRobot._try_detour(robot)
+    robot._leg.suggest.assert_not_called()
+    RosTourRobot._try_detour(robot)
+    origin, waypoint, stamp, _ = robot._leg.suggest.call_args.args
+    assert (origin.x, origin.y) == (3, 0)
+    assert (waypoint.x, waypoint.y) == pytest.approx((2.6, 0.6))
+    assert stamp == 11 and robot._detour_point is None
 
 
 def test_waits_for_tf_and_service_before_startup(controller_type):

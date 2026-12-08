@@ -45,7 +45,7 @@ $ ros2 run tour_guide_tb4 plan_tour --limit 150 --png route.png
 |---|---|
 | P1 `HaltOnBump` | Stops on contact. Hardware uses the Create 3 bump reflex and can pass a bounded, straight Nav2 reverse during sustained front contact. |
 | P1 `KeyboardTeleop` | Safety layer priority 2: hold a key to take over from the tour, let go to hand it back |
-| P1 obstacle avoidance | Check the smoothed Nav2 drive command against the front scan. A close obstacle on one side can trigger a short turn toward the open side. |
+| P1 obstacle avoidance | Check the smoothed Nav2 drive command against the front scan and request a Nav2 waypoint in an observed opening when the current drive is obstructed. |
 | P1 `PriorityArbiter` | Runs the safety layer. The same "higher priority always wins" idea is why operator commands (pause, skip, end) always beat the plan |
 | P1 left/right front clearance | The tour computes clearance from the body using the LiDAR mounting transform and checks whether the obstacle lies in the commanded arc. |
 | P1 Gazebo world + launch (GZ_IP / world path fix, RViz) | `b4_sim.launch.py` loads our own REPF B4 world the same way |
@@ -55,11 +55,19 @@ $ ros2 run tour_guide_tb4 plan_tour --limit 150 --png route.png
 ## Front LiDAR avoidance during a tour
 
 During a tour, Nav2 keeps the current exhibit goal and updates its path at 1 Hz.
-The steering filter passes a clear detour immediately. If the commanded path
-would hit a close obstacle on one side, the filter requests an in-place turn
-away for up to two seconds. Entry clearance is 0.30 m from the body and release
-clearance is 0.38 m. When both sides obstruct the drive, the robot holds for a
-new path or a Nav2 recovery. The usual leg timeout and retry still apply.
+The filter passes a clear drive command and checks an obstructed drive for
+a continuous opening in the front scan. The default opening must fit a
+0.35 m robot plus 0.03 m clearance on each side. The filter checks the
+approach to a point 0.85 m away and can request an in-place turn for up to
+two seconds. Nav2's collision monitor checks the steering command.
+
+During an active leg the tour controller gives Nav2 a temporary goal in the
+opening, fixed in the map at the scan time. Look for `Planning through LiDAR
+opening` and watch the Nav2 Plan in RViz move toward that point. Once Nav2
+reaches the waypoint, it plans back to the original destination. If Nav2
+cannot reach the waypoint, it retries the original destination under the
+existing leg timeout. Pause, skip and end supersede an active detour.
+If the scan shows no suitable opening the filter holds the obstructed drive.
 
 To check this on the robot, observe the path in RViz and the `LiDAR steering`
 messages in the launch terminal. With a chair partly blocking the path on the

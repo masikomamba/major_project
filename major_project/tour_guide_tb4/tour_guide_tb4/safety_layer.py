@@ -18,7 +18,7 @@ import math
 import time
 from typing import Optional
 
-from geometry_msgs.msg import Twist, TwistStamped
+from geometry_msgs.msg import PointStamped, Twist, TwistStamped
 from irobot_create_msgs.msg import HazardDetection, HazardDetectionVector
 from nav_msgs.msg import Odometry
 import rclpy
@@ -56,6 +56,8 @@ class SafetyLayer(Node):
             'avoid_distance': 0.30,
             'avoid_release_distance': 0.38,
             'avoid_turn_speed': 0.60,
+            'detour_distance': 0.85,       # forward travel along the chosen bearing
+            'gap_margin': 0.03,            # extra space on each side of the footprint
             'front_half_angle_deg': 60.0,
             'robot_radius': 0.175,
             'backup_distance': 0.15,
@@ -66,6 +68,13 @@ class SafetyLayer(Node):
         for name, value in defaults.items():
             self.declare_parameter(name, value)
         p = self._param
+        self._detour_distance = p('detour_distance')
+        self._gap_margin = p('gap_margin')
+        if not (math.isfinite(self._detour_distance)
+                and self._detour_distance > p('avoid_release_distance') + p('robot_radius')
+                and math.isfinite(self._gap_margin) and self._gap_margin >= 0):
+            raise ValueError('Detour distance must extend beyond the release zone; '
+                             'gap margin must be finite and nonnegative.')
         self._avoidance = ObstacleAvoidance(
             p('robot_radius'), p('avoid_distance'), p('avoid_release_distance'),
             p('avoid_turn_speed'))
@@ -79,6 +88,7 @@ class SafetyLayer(Node):
         self._teleop_time: Optional[Time] = None
         self._front_scan = None
         self._steering = 'nav'
+        self._steering_scan = None
         self._scan_time: Optional[Time] = None
         self._bumped = False
         self._hazard_time: Optional[Time] = None
@@ -103,6 +113,7 @@ class SafetyLayer(Node):
         self._behavior_pub = self.create_publisher(String, 'safety/active_behavior', 10)
         nav_type = TwistStamped if p('nav_cmd_stamped') else Twist
         self._steered_pub = self.create_publisher(nav_type, 'tour_cmd_vel', 1)
+        self._via_pub = self.create_publisher(PointStamped, 'safety/detour_point', 1)
         self.create_subscription(nav_type, 'cmd_vel_smoothed', self._on_smoothed, 1)
         key_type = TwistStamped if p('keyboard_stamped') else Twist
         self.create_subscription(nav_type, p('nav_topic'), self._on_nav, 10)
@@ -162,7 +173,8 @@ class SafetyLayer(Node):
         self._front_scan = project_front(
             msg, tf.transform, self._avoidance.radius,
             math.radians(self._param('front_half_angle_deg')),
-            self._avoidance.trigger, self._avoidance.release)
+            self._avoidance.trigger, self._avoidance.release,
+            self._detour_distance, self._gap_margin)
 
     def _on_smoothed(self, msg) -> None:
         nav = self._twist(msg)
@@ -181,6 +193,15 @@ class SafetyLayer(Node):
             else:
                 msg = twist
         self._steered_pub.publish(msg)
+        if self._avoidance.heading is not None and self._steering_scan != self._scan_time:
+            point = PointStamped()
+            point.header.frame_id = self._param('base_frame')
+            point.header.stamp = self._scan_time.to_msg()
+            travel = self._detour_distance
+            point.point.x = travel * math.cos(self._avoidance.heading)
+            point.point.y = travel * math.sin(self._avoidance.heading)
+            self._via_pub.publish(point)
+            self._steering_scan = self._scan_time
         if mode != self._steering:
             self.get_logger().info(f'LiDAR steering: {mode}')
             self._steering = mode

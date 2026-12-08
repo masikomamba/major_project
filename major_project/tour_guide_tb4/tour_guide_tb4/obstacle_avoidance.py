@@ -13,9 +13,54 @@ class FrontScan:
 
     front: FrontObstacleReport
     points: tuple
+    headings: tuple  # feasible left/right bearings, in order of increasing turn
 
 
-def project_front(scan, transform, radius, half_angle, trigger, release):
+def _gap_headings(rays, points, origin, nearest, width_radius, travel):
+    """Find bearings with a continuous observed opening and a clear swept footprint."""
+    # Compare the physical opening at the near obstacle, not just the angular
+    # width at the distant waypoint. Two slits separated by a post never merge.
+    if nearest <= width_radius:
+        return ()
+    gate = math.sqrt(nearest**2 - width_radius**2)
+    sectors = []
+    start = previous = None
+    for angle, clear in sorted(rays):
+        if not clear or (previous is not None and angle - previous > math.radians(3)):
+            if start is not None:
+                sectors.append((start, previous))
+            start = None
+        if clear and start is None:
+            start = angle
+        previous = angle
+    if start is not None:
+        sectors.append((start, previous))
+
+    headings = []
+    for degrees in range(5, 66, 5):
+        for sign in (1, -1):
+            angle = math.radians(sign * degrees)
+            c, s = math.cos(angle), math.sin(angle)
+            # All four corridor corners must fit inside the same free scan fan.
+            bearings = [math.atan2(d * s + offset * c - origin.y,
+                                   d * c - offset * s - origin.x)
+                        for d in (gate, travel + width_radius)
+                        for offset in (-width_radius, width_radius)]
+            lo, hi = min(bearings), max(bearings)
+            if not any(a <= lo and hi <= b for a, b in sectors):
+                continue
+            # Catch off-axis returns before the gate, including mounting offsets.
+            for x, y in points:
+                along = max(0.0, min(travel, x * c + y * s))
+                if (x - along * c)**2 + (y - along * s)**2 <= width_radius**2:
+                    break
+            else:
+                headings.append(angle)
+    return tuple(headings)
+
+
+def project_front(scan, transform, radius, half_angle, trigger, release,
+                  detour_distance=0.85, gap_margin=0.03):
     """Project the scan using its mounting pose. Require observations on both sides."""
     if not (math.isfinite(scan.angle_min) and math.isfinite(scan.angle_increment)
             and scan.angle_increment != 0 and 0 <= scan.range_min < scan.range_max):
@@ -28,28 +73,42 @@ def project_front(scan, transform, radius, half_angle, trigger, release):
     observed = [False, False]
     nearest = [math.inf, math.inf]
     points = []
+    rays = []
+    width_radius = radius + gap_margin
+    far = math.hypot(detour_distance + width_radius, width_radius)
+    laser_depth = far + math.hypot(origin.x, origin.y)
     for i, distance in enumerate(scan.ranges):
-        if distance <= 0 or (distance != math.inf
-                             and not scan.range_min <= distance <= scan.range_max):
-            continue
         angle = scan.angle_min + i * scan.angle_increment
         c, s = math.cos(angle), math.sin(angle)
         dx, dy = xx * c + xy * s, yx * c + yy * s
-        if abs(math.atan2(dy, dx)) <= half_angle:
+        bearing = math.atan2(dy, dx)
+        valid = distance == math.inf or (distance > 0 and
+                                         scan.range_min <= distance <= scan.range_max)
+        if abs(bearing) <= math.pi / 2:
+            depth = min(distance, scan.range_max) * math.hypot(dx, dy)
+            rays.append((bearing, valid and depth >= laser_depth))
+        if not valid:
+            continue
+        if abs(bearing) <= half_angle:
             observed[dy < 0] = True
         if not math.isfinite(distance):
             continue
         x, y = origin.x + dx * distance, origin.y + dy * distance
+        radial = math.hypot(x, y)
+        if radial <= max(far, release + radius):
+            points.append((x, y))
         if abs(math.atan2(y, x)) > half_angle:
             continue
-        clearance = max(0.0, math.hypot(x, y) - radius)
+        clearance = max(0.0, radial - radius)
         side = int(y < 0)
         nearest[side] = min(nearest[side], clearance)
-        if clearance <= release:
-            points.append((x, y))
     if not all(observed):
         return None
-    return FrontScan(FrontObstacleReport(*nearest, trigger, 0.0), tuple(points))
+    headings = ()
+    if min(nearest) <= release:
+        headings = _gap_headings(rays, points, origin, radius + min(nearest),
+                                 width_radius, detour_distance)
+    return FrontScan(FrontObstacleReport(*nearest, trigger, 0.0), tuple(points), headings)
 
 
 def intersects_path(points, nav, distance, radius):
@@ -85,6 +144,7 @@ class ObstacleAvoidance:
         """Release steering and start the next obstacle encounter with a fresh turn budget."""
         self.active = False
         self.turn_started = None
+        self.heading = None
 
     def select(self, nav, scan, now):
         """Evaluate one incoming command. Never initiate motion without a Nav2 command."""
@@ -92,14 +152,17 @@ class ObstacleAvoidance:
             self.reset()
             return 'nav', nav
         if scan is None:
+            self.heading = None
             return 'scan unavailable', STOP
         limit = self.release if self.active else self.trigger
         left = scan.front.left_clearance < limit
         right = scan.front.right_clearance < limit
         if nav.linear == 0:
-            # Honor a Nav2 heading change unless neither front side has space.
-            if left and right:
+            if left and right and not any(h * nav.angular > 0 for h in scan.headings):
                 self.active = True
+                # Nav2 can be turning back to a stale path. Offer the other
+                # observed opening to the planner while holding this command.
+                self.heading = next(iter(scan.headings), None)
                 return 'blocked', STOP
             self.reset()
             return 'nav', nav
@@ -107,13 +170,20 @@ class ObstacleAvoidance:
             self.reset()
             return 'nav', nav
         self.active = True
-        if left and right:
+        if not scan.headings:
+            self.heading = None
             return 'blocked', STOP
+        preferred = self.heading
+        if preferred is None:
+            preferred = nav.angular if left == right else (-1 if left else 1)
+        if not preferred:
+            preferred = -1 if scan.front.left_clearance < scan.front.right_clearance else 1
+        self.heading = next((h for h in scan.headings if h * preferred > 0), scan.headings[0])
         if self.turn_started is None:
             self.turn_started = now
         # Give Nav2 recovery control if this correction fails to open the path.
         if now - self.turn_started >= 2.0:
             return 'blocked', STOP
-        if left:
+        if self.heading < 0:
             return 'avoid right', MotionCommand(0.0, -self.turn_speed)
         return 'avoid left', MotionCommand(0.0, self.turn_speed)
