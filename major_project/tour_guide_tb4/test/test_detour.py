@@ -19,7 +19,7 @@ VIA = Pose2D(0.60, 0.60, math.pi / 4)
 
 def make_leg():
     goals = []
-    runner = SimpleNamespace(status=IDLE_STATUS)
+    runner = SimpleNamespace(status=IDLE_STATUS, interrupting=False, callback=None, clock=12.0)
 
     def send(pose):
         runner.status = ACTIVE
@@ -27,9 +27,60 @@ def make_leg():
 
     def cancel():
         runner.status = IDLE_STATUS
+        runner.interrupting = False
+        runner.callback = None
+
+    def interrupt(callback):
+        if runner.interrupting:
+            return False
+        runner.interrupting = True
+        runner.callback = callback
+        return True
 
     runner.cancel = cancel
-    return DetourLeg(runner, send, lambda message: None), goals
+    runner.interrupt = interrupt
+    return DetourLeg(runner, send, lambda message: None, lambda: runner.clock,
+                     lambda pose: send(('backup', pose))), goals
+
+
+@pytest.mark.parametrize('target', [EXHIBIT, VIA])
+@pytest.mark.parametrize('outcome', [SUCCEEDED, FAILED])
+def test_held_bump_interrupts_once_and_restores_target(target, outcome):
+    leg, goals = make_leg()
+    leg.start(EXHIBIT, 10)
+    if target == VIA:
+        leg.suggest(ORIGIN, VIA, 11.0, 11.1)
+    press = 11_500_000_000
+    leg.contact_report(press)
+    assert goals[-1] == target and leg.runner.interrupting
+    leg.suggest(ORIGIN, VIA, 12.0, 12.0)
+    leg.runner.interrupting = False
+    leg.runner.callback()
+    assert goals[-1] == ('backup', target)
+    leg.runner.status = outcome
+    assert leg.status(12.2) == ACTIVE and goals[-1] == target
+    leg.contact_report(press)
+    assert not leg.runner.interrupting
+
+
+@pytest.mark.parametrize('reason', ['released', 'stale', 'operator cancel'])
+def test_bumper_permission_rechecked_after_navigation_stops(reason):
+    leg, goals = make_leg()
+    leg.contact_report(9_000_000_000)  # idle
+    leg.start(EXHIBIT, 10)
+    leg.contact_report(9_000_000_000)  # contact belongs to an earlier leg
+    assert not leg.runner.interrupting
+    leg.contact_report(11_000_000_000)
+    if reason == 'operator cancel':
+        leg.cancel()
+        assert leg.runner.callback is None and leg.status(13) == IDLE_STATUS
+    else:
+        if reason == 'released':
+            leg.contact_report(0)
+        else:
+            leg.runner.clock += 0.6
+        leg.runner.callback()
+        assert goals == [EXHIBIT, EXHIBIT] and not leg.backing
 
 
 @pytest.mark.parametrize('outcome', [SUCCEEDED, FAILED])

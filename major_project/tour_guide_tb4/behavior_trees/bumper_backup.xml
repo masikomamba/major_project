@@ -1,0 +1,7 @@
+<!-- The controller resumes the interrupted tour target after this action ends. -->
+<root BTCPP_format="4" main_tree_to_execute="ReleaseBumper">
+  <BehaviorTree ID="ReleaseBumper">
+    <BackUp backup_dist="0.10" backup_speed="0.08" time_allowance="3.0"
+            error_code_id="{backup_error_code}"/>
+  </BehaviorTree>
+</root>

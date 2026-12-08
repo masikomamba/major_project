@@ -1,6 +1,7 @@
 """Check delayed localization and lifecycle responses without driving a robot."""
 
 import math
+from concurrent.futures import Future
 from unittest.mock import Mock
 
 import pytest
@@ -27,6 +28,34 @@ def test_navigation_goal_includes_selected_tree(controller_type):
     goal, = robot._nav.send.call_args.args
     assert goal.behavior_tree == robot._node.param.return_value
     assert goal.pose == robot._node.pose_stamped.return_value
+
+
+@pytest.mark.parametrize('outcome', ['canceled', 'rejected', 'operator', 'succeeded'])
+def test_bumper_interruption_waits_for_terminal_cancellation(controller_type, outcome):
+    from action_msgs.msg import GoalStatus
+    from tour_guide_tb4.tour_controller import ActionRunner
+    from tour_guide_tb4.tour_logic import ACTIVE
+
+    runner = ActionRunner.__new__(ActionRunner)
+    runner._node = Mock()
+    runner.status = ACTIVE
+    runner._handle = Mock()
+    runner._handle_token = runner._token = 1
+    runner._after_cancel = None
+    ack = Future()
+    runner._handle.cancel_goal_async.return_value = ack
+    start_backup = Mock()
+    assert runner.interrupt(start_backup)
+    assert not runner.interrupt(start_backup)
+    ack.set_result(Mock(goals_canceling=[] if outcome == 'rejected' else [Mock()]))
+    start_backup.assert_not_called()
+    if outcome == 'operator':
+        runner.cancel()
+    result = Future()
+    result.set_result(Mock(status=(GoalStatus.STATUS_SUCCEEDED if outcome == 'succeeded'
+                                   else GoalStatus.STATUS_CANCELED)))
+    runner._on_result(result, 1)
+    assert start_backup.call_count == int(outcome == 'canceled')
 
 
 def test_detour_uses_scan_time_even_if_map_transform_arrives_late(controller_type):

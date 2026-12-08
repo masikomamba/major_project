@@ -18,6 +18,7 @@ import math
 import time
 from typing import Optional
 
+from builtin_interfaces.msg import Time as TimeMsg
 from geometry_msgs.msg import PointStamped, Twist, TwistStamped
 from irobot_create_msgs.msg import HazardDetection, HazardDetectionVector
 from nav_msgs.msg import Odometry
@@ -33,7 +34,8 @@ from reactive_tb4.behaviors import MotionCommand, STOP
 from reactive_tb4.geometry_utils import yaw_from_quaternion
 from reactive_tb4.perception import FrontObstacleReport
 from tour_guide_tb4.obstacle_avoidance import ObstacleAvoidance, project_front
-from tour_guide_tb4.safety import build_safety_arbiter, contact_sensor_blocker, SafetySnapshot
+from tour_guide_tb4.safety import (
+    build_safety_arbiter, contact_sensor_blocker, needs_bumper_backup, SafetySnapshot)
 
 
 class SafetyLayer(Node):
@@ -91,8 +93,12 @@ class SafetyLayer(Node):
         self._steering_scan = None
         self._scan_time: Optional[Time] = None
         self._bumped = False
+        self._bump_started = None
+        self._contact_reverse_seen = False
+        self._upstream_reverse = None
         self._hazard_time: Optional[Time] = None
         self._odom_time: Optional[Time] = None
+        self._reversing_in_odom = False
         self._other_hazards = set()
         self._last_hold_reason = None
         self._reverse_start_xy = None
@@ -111,6 +117,7 @@ class SafetyLayer(Node):
         out_type = TwistStamped if p('cmd_vel_stamped') else Twist
         self._cmd_pub = self.create_publisher(out_type, 'cmd_vel', 10)
         self._behavior_pub = self.create_publisher(String, 'safety/active_behavior', 10)
+        self._bumper_pub = self.create_publisher(TimeMsg, 'safety/held_bumper', 1)
         nav_type = TwistStamped if p('nav_cmd_stamped') else Twist
         self._steered_pub = self.create_publisher(nav_type, 'tour_cmd_vel', 1)
         self._via_pub = self.create_publisher(PointStamped, 'safety/detour_point', 1)
@@ -157,6 +164,9 @@ class SafetyLayer(Node):
         self._backup_limited = limited
         if bumped != self._bumped:
             self._nav_time = None  # require a new monitored command after contact changes
+            self._bump_started = self._hazard_time if bumped else None
+            self._contact_reverse_seen = False
+            self._upstream_reverse = None
         if bumped and not self._bumped:
             self._bump_count += 1
             self.get_logger().warn('Bumper contact detected.')
@@ -193,6 +203,9 @@ class SafetyLayer(Node):
             else:
                 msg = twist
         self._steered_pub.publish(msg)
+        if self._bumped and command.linear < 0 and command.angular == 0:
+            self._upstream_reverse = self.get_clock().now()
+            self._contact_reverse_seen = True
         if self._avoidance.heading is not None and self._steering_scan != self._scan_time:
             point = PointStamped()
             point.header.frame_id = self._param('base_frame')
@@ -208,6 +221,7 @@ class SafetyLayer(Node):
 
     def _on_odom(self, msg: Odometry) -> None:
         self._odom_time = self.get_clock().now()
+        self._reversing_in_odom = msg.twist.twist.linear.x < -0.01
         q = msg.pose.pose.orientation
         self._yaw = yaw_from_quaternion(q.x, q.y, q.z, q.w)
         x, y = msg.pose.pose.position.x, msg.pose.pose.position.y
@@ -234,6 +248,12 @@ class SafetyLayer(Node):
             bump_count=self._bump_count, odometer=self._odometer, now=time.monotonic(),
             contact_reverse_allowed=self._bumped and sensor_blocker is None)
         name, command = self._arbiter.arbitrate(snapshot)
+        if self._param('base_bump_reflex'):
+            # A timestamp identifies one continuous press. A zero withdraws permission.
+            eligible = self._bumped and needs_bumper_backup(
+                self._age(self._bump_started), name, sensor_blocker, teleop,
+                self._contact_reverse_seen or self._reversing_in_odom)
+            self._bumper_pub.publish(self._bump_started.to_msg() if eligible else TimeMsg())
         if name == 'none':
             if self._last_name != 'none':
                 self._publish(STOP)  # one stop, then stay quiet
@@ -254,7 +274,12 @@ class SafetyLayer(Node):
             elif teleop is not None:
                 reason = 'Keyboard command is active.'
             elif nav is None or nav.linear >= 0 or nav.angular != 0:
-                reason = 'Waiting for straight reverse from the Nav2 collision monitor.'
+                if self._age(self._upstream_reverse) < self._param('nav_timeout'):
+                    reason = 'Reverse requested on tour_cmd_vel; waiting for reverse on nav_cmd_vel.'
+                elif self._contact_reverse_seen:
+                    reason = 'The upstream reverse request ended during this bumper contact.'
+                else:
+                    reason = 'No straight reverse requested upstream yet.'
             else:
                 reason = 'Contact reverse speed, distance or time limit reached.'
         if reason and reason != self._last_hold_reason:

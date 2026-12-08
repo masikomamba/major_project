@@ -27,7 +27,7 @@ from typing import Optional
 
 from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_share_directory
-from builtin_interfaces.msg import Duration
+from builtin_interfaces.msg import Duration, Time as TimeMsg
 from geometry_msgs.msg import Point, PointStamped, PoseStamped, PoseWithCovarianceStamped
 from irobot_create_msgs.action import Dock, Undock
 from irobot_create_msgs.msg import DockStatus
@@ -73,6 +73,8 @@ class ActionRunner:
         self._name = name
         self._handle = None
         self._token = 0
+        self._handle_token = None
+        self._after_cancel = None
         self.status = IDLE_STATUS
 
     def ready(self) -> bool:
@@ -82,6 +84,7 @@ class ActionRunner:
     def send(self, goal) -> None:
         """Send a goal; any earlier goal's result is ignored from now on."""
         self._token += 1
+        self._after_cancel = None
         token = self._token
         if not self._client.server_is_ready():
             self._node.get_logger().warn(f'{self._name} action server is not available')
@@ -102,6 +105,7 @@ class ActionRunner:
             self.status = FAILED
             return
         self._handle = handle
+        self._handle_token = token
         handle.get_result_async().add_done_callback(
             lambda result: self._on_result(result, token))
 
@@ -111,10 +115,36 @@ class ActionRunner:
         self._handle = None
         status = future.result().status
         self.status = SUCCEEDED if status == GoalStatus.STATUS_SUCCEEDED else FAILED
+        callback, self._after_cancel = self._after_cancel, None
+        if callback is not None and status == GoalStatus.STATUS_CANCELED:
+            callback()
+
+    @property
+    def interrupting(self):
+        """Whether an accepted goal is stopping before a replacement goal."""
+        return self._after_cancel is not None
+
+    def interrupt(self, after_cancel):
+        """Wait for the canceled result before another behavior can command the base."""
+        if (self._handle is None or self._handle_token != self._token
+                or self.status != ACTIVE or self.interrupting):
+            return False
+        token = self._token
+        self._after_cancel = after_cancel
+
+        def acknowledged(future):
+            if token == self._token and self.interrupting:
+                if future.exception() is not None or not future.result().goals_canceling:
+                    self._after_cancel = None
+                    self._node.get_logger().warn('Nav2 did not accept the bumper interruption.')
+
+        self._handle.cancel_goal_async().add_done_callback(acknowledged)
+        return True
 
     def cancel(self) -> None:
         """Cancel the current goal (if any)."""
         self._token += 1
+        self._after_cancel = None
         if self._handle is not None:
             self._handle.cancel_goal_async()
             self._handle = None
@@ -129,7 +159,8 @@ class RosTourRobot(TourRobot):
         self._node = node
         p = node.param
         self._nav = ActionRunner(node, NavigateToPose, 'navigate_to_pose')
-        self._leg = DetourLeg(self._nav, self._send_nav_pose, node.get_logger().info)
+        self._leg = DetourLeg(self._nav, self._send_nav_pose, node.get_logger().info,
+                              self.now, self._send_bumper_backup)
         self._detour_point = None
         self._spin = ActionRunner(node, Spin, 'spin')
         self._dock = ActionRunner(node, Dock, 'dock')
@@ -154,6 +185,7 @@ class RosTourRobot(TourRobot):
                                  qos_profile_sensor_data)
         node.create_subscription(LaserScan, 'scan', self._on_scan, qos_profile_sensor_data)
         node.create_subscription(String, 'safety/active_behavior', self._on_safety, 10)
+        node.create_subscription(TimeMsg, 'safety/held_bumper', self._on_bumper, 1)
         node.create_subscription(PointStamped, 'safety/detour_point', self._on_detour, 1)
         if AprilTagDetectionArray is not None:
             node.create_subscription(AprilTagDetectionArray, p('tag_topic'), self._on_tags, 10)
@@ -183,6 +215,10 @@ class RosTourRobot(TourRobot):
             self._override_time = None
         elif msg.data in OVERRIDE_BEHAVIORS:
             self._override_time = self._node.get_clock().now()
+
+    def _on_bumper(self, msg: TimeMsg) -> None:
+        """Forward the eligible press identifier, or zero on withdrawal."""
+        self._leg.contact_report(msg.sec * 1_000_000_000 + msg.nanosec)
 
     def _on_tags(self, msg) -> None:
         now = self._node.get_clock().now()
@@ -262,11 +298,15 @@ class RosTourRobot(TourRobot):
                           yaw + math.atan2(dy, dx))
         self._leg.suggest(origin, waypoint, stamp.nanoseconds * 1e-9, self.now())
 
-    def _send_nav_pose(self, pose):
-        """Use the same behavior tree for preemption, recovery and final approach."""
+    def _send_bumper_backup(self, pose):
+        """Use Nav2's collision-checked backup as the entire temporary maneuver."""
+        self._send_nav_pose(pose, self._node.param('bumper_behavior_tree'))
+
+    def _send_nav_pose(self, pose, tree=None):
+        """Send a goal with an explicit tree on the existing navigation action client."""
         goal = NavigateToPose.Goal()
         goal.pose = self._node.pose_stamped(pose)
-        goal.behavior_tree = self._node.param('tour_behavior_tree')
+        goal.behavior_tree = self._node.param('tour_behavior_tree') if tree is None else tree
         tree = goal.behavior_tree or 'Nav2 default'
         self._node.get_logger().info(f'Requesting NavigateToPose with behavior tree: {tree}')
         self._nav.send(goal)
@@ -417,6 +457,7 @@ class TourGuideNode(Node):
     def _declare_parameters(self, share: str) -> None:
         defaults = {
             'tour_behavior_tree': os.path.join(share, 'behavior_trees', 'tour_recovery.xml'),
+            'bumper_behavior_tree': os.path.join(share, 'behavior_trees', 'bumper_backup.xml'),
             'map_yaml': '',                 # '' = the package's maps/repf_b4.yaml
             'stops_file': '',               # '' = the package's config/stops.yaml
             'rate': 5.0,                    # Hz for the state machine

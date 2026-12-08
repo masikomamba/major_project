@@ -218,7 +218,13 @@ and the linear x components of `nav_cmd_vel` (collision-monitor output) and `cmd
 `base_bump_reflex` parameter is true. This parameter selects project behavior and
 does not report the firmware setting. During sustained contact the tour can pass a straight reverse from
 Nav2's collision monitor if recent odometry and hazard reports show only a bumper event.
-That fallback is limited to 0.10 m/s, 0.15 m and three seconds at the default settings.
+After 0.35 s of eligible held contact during an active tour leg, the controller
+cancels the current Nav2 goal, waits for the cancellation result and checks contact
+again. If the same contact persists, it requests one Nav2 BackUp (0.10 m at
+0.08 m/s with a three-second allowance). Nav2 checks the maneuver and passes
+its velocity through the collision monitor. The tour resumes the interrupted
+waypoint, exhibit or home target when the backup ends. The final contact
+gate caps reverse at 0.10 m/s, 0.15 m and three seconds with the default settings.
 Hardware adds no fixed reverse after release. A `BACKUP_LIMIT` warning identifies a
 base restriction on reverse travel. The simulator retains its distance-limited backup
 after release with a timeout if odometry shows no progress.

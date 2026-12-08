@@ -10,7 +10,8 @@ from conftest import PACKAGE
 from reactive_tb4.behaviors import MotionCommand
 from reactive_tb4.perception import FrontObstacleReport
 from tour_guide_tb4.follower import nearest_follower
-from tour_guide_tb4.safety import build_safety_arbiter, contact_sensor_blocker, SafetySnapshot
+from tour_guide_tb4.safety import (
+    build_safety_arbiter, contact_sensor_blocker, needs_bumper_backup, SafetySnapshot)
 from tour_guide_tb4.speed_log import append_leg, estimate_speed, Leg, load_legs
 
 N = 360
@@ -105,6 +106,18 @@ def test_contact_needs_periodic_hazards_and_odometry():
     assert 'hazard report' in contact_sensor_blocker(set(), 0.5, 0)
     assert 'odometry' in contact_sensor_blocker(set(), 0, 0.5)
     assert '[2, 4]' in contact_sensor_blocker({4, 2}, 0, 0)
+
+
+def test_bumper_request_requires_sustained_eligible_halt():
+    assert needs_bumper_backup(0.35, 'halt', None, None, False)
+    for values in [(0.3, 'halt', None, None, False), (1, 'backup', None, None, False),
+                   (1, 'halt', 'stale odom', None, False), (1, 'halt', None, None, True),
+                   (1, 'halt', None, MotionCommand(0, 0), False)]:
+        assert not needs_bumper_backup(*values)
+    root = ElementTree.parse(Path(PACKAGE) / 'behavior_trees' / 'bumper_backup.xml')
+    action, = root.find("BehaviorTree[@ID='ReleaseBumper']")
+    assert action.tag == 'BackUp' and float(action.get('backup_dist')) == 0.10
+    assert float(action.get('backup_speed')) == 0.08 and float(action.get('time_allowance')) == 3
 
 
 def test_nav2_turn_requires_successful_backup_and_reverses_turn_only_on_collision():

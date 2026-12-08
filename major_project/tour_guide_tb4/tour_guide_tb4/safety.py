@@ -28,6 +28,12 @@ def contact_sensor_blocker(other_hazards, hazard_age: float, odom_age: float) ->
     return None
 
 
+def needs_bumper_backup(held_seconds, behavior, sensor_blocker, teleop, reverse_requested):
+    """Give the native reflex the first 0.35 s and yield to an existing reverse."""
+    return (held_seconds >= 0.35 and behavior == 'halt' and sensor_blocker is None
+            and teleop is None and not reverse_requested)
+
+
 @dataclass(frozen=True)
 class SafetySnapshot(SensorSnapshot):
     """Project 1's sensor snapshot plus what the safety layer needs on top.
