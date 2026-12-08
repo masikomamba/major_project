@@ -94,7 +94,6 @@ class SafetyLayer(Node):
         self._scan_time: Optional[Time] = None
         self._bumped = False
         self._bump_started = None
-        self._contact_reverse_seen = False
         self._upstream_reverse = None
         self._hazard_time: Optional[Time] = None
         self._odom_time: Optional[Time] = None
@@ -163,9 +162,11 @@ class SafetyLayer(Node):
             self.get_logger().warn('Create 3 reports BACKUP_LIMIT. Reverse travel is limited.')
         self._backup_limited = limited
         if bumped != self._bumped:
+            if self._bumped and self._param('base_bump_reflex'):
+                held = self._age(self._bump_started)
+                self.get_logger().info(f'Bumper released after {held:.2f} s.')
             self._nav_time = None  # require a new monitored command after contact changes
             self._bump_started = self._hazard_time if bumped else None
-            self._contact_reverse_seen = False
             self._upstream_reverse = None
         if bumped and not self._bumped:
             self._bump_count += 1
@@ -205,7 +206,6 @@ class SafetyLayer(Node):
         self._steered_pub.publish(msg)
         if self._bumped and command.linear < 0 and command.angular == 0:
             self._upstream_reverse = self.get_clock().now()
-            self._contact_reverse_seen = True
         if self._avoidance.heading is not None and self._steering_scan != self._scan_time:
             point = PointStamped()
             point.header.frame_id = self._param('base_frame')
@@ -248,11 +248,12 @@ class SafetyLayer(Node):
             bump_count=self._bump_count, odometer=self._odometer, now=time.monotonic(),
             contact_reverse_allowed=self._bumped and sensor_blocker is None)
         name, command = self._arbiter.arbitrate(snapshot)
+        upstream_reverse_fresh = 0 <= self._age(self._upstream_reverse) < self._param('nav_timeout')
         if self._param('base_bump_reflex'):
             # A timestamp identifies one continuous press. A zero withdraws permission.
             eligible = self._bumped and needs_bumper_backup(
                 self._age(self._bump_started), name, sensor_blocker, teleop,
-                self._contact_reverse_seen or self._reversing_in_odom)
+                upstream_reverse_fresh or self._reversing_in_odom)
             self._bumper_pub.publish(self._bump_started.to_msg() if eligible else TimeMsg())
         if name == 'none':
             if self._last_name != 'none':
@@ -274,10 +275,12 @@ class SafetyLayer(Node):
             elif teleop is not None:
                 reason = 'Keyboard command is active.'
             elif nav is None or nav.linear >= 0 or nav.angular != 0:
-                if self._age(self._upstream_reverse) < self._param('nav_timeout'):
+                if upstream_reverse_fresh:
                     reason = 'Reverse requested on tour_cmd_vel; waiting for reverse on nav_cmd_vel.'
-                elif self._contact_reverse_seen:
-                    reason = 'The upstream reverse request ended during this bumper contact.'
+                elif self._reversing_in_odom:
+                    reason = 'Odometry reports that the base is already reversing.'
+                elif self._upstream_reverse is not None:
+                    reason = 'The upstream reverse request expired during this bumper contact.'
                 else:
                     reason = 'No straight reverse requested upstream yet.'
             else:

@@ -2,6 +2,7 @@
 
 import math
 from pathlib import Path
+from unittest.mock import Mock
 from xml.etree import ElementTree
 
 import pytest
@@ -118,6 +119,45 @@ def test_bumper_request_requires_sustained_eligible_halt():
     action, = root.find("BehaviorTree[@ID='ReleaseBumper']")
     assert action.tag == 'BackUp' and float(action.get('backup_dist')) == 0.10
     assert float(action.get('backup_speed')) == 0.08 and float(action.get('time_allowance')) == 3
+
+
+def test_vetoed_reverse_pulse_does_not_mask_held_bumper_after_it_expires():
+    pytest.importorskip('rclpy')
+    from builtin_interfaces.msg import Time
+    from geometry_msgs.msg import TwistStamped
+    from tour_guide_tb4.safety_layer import SafetyLayer
+
+    node = Mock()
+    params = {'base_bump_reflex': True, 'nav_timeout': 0.5, 'teleop_timeout': 0.75}
+    node._param.side_effect = params.__getitem__
+    node._bumped = True
+    now = Mock()
+    node.get_clock.return_value.now.return_value = now
+    node._twist = SafetyLayer._twist
+    node._avoidance.heading = None
+    node._steering = 'nav'
+    reverse = TwistStamped()
+    reverse.twist.linear.x = -0.08
+    SafetyLayer._on_smoothed(node, reverse)
+    SafetyLayer._on_smoothed(node, TwistStamped())
+
+    node._bump_started.to_msg.return_value = Time(sec=17)
+    node._reversing_in_odom = False
+    node._other_hazards = set()
+    node._reverse_start_xy = None
+    node._arbiter.arbitrate.return_value = ('halt', MotionCommand(0, 0))
+    node._nav = MotionCommand(0, 0)  # filtered output stayed at zero
+    node._teleop = None
+    ages = {node._bump_started: 1.0, node._nav_time: 0.0, node._teleop_time: math.inf,
+            node._hazard_time: 0.02, node._odom_time: 0.02}
+    node._age.side_effect = ages.__getitem__
+    for age, expected in [(0.1, Time()), (0.5, Time(sec=17))]:
+        ages[now] = age
+        SafetyLayer._step(node)
+        node._bumper_pub.publish.assert_called_with(expected)
+    node._reversing_in_odom = True
+    SafetyLayer._step(node)
+    node._bumper_pub.publish.assert_called_with(Time())
 
 
 def test_nav2_turn_requires_successful_backup_and_reverses_turn_only_on_collision():
